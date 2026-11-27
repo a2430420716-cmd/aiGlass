@@ -531,11 +531,10 @@ struct HomeView: View {
         .refreshable {
             await reloadHomeDeviceState(userInitiated: true)
         }
-        .overlay(alignment: .bottom) {
-            // Keep feedback in the visible viewport, even when the volume card
-            // has scrolled away or its disconnected hit testing is disabled.
+        .overlay(alignment: .center) {
+            // Match Android's centered toast within the visible viewport,
+            // independent of scroll position or the volume card's hit testing.
             mediaActionToast
-                .padding(.bottom, 16)
         }
     }
 
