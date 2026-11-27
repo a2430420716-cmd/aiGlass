@@ -739,6 +739,7 @@ final class AstraA1BleManager: NSObject, ObservableObject {
     /// Business commands require the current BLE device to have a real home device card.
     /// The app injects the card lookup; an unconfigured manager must deny operations.
     var deviceCardPresenceProvider: (() -> Bool)?
+    var pendingUnpairProvider: ((UUID) -> Bool)?
     /// Import identity lookup must survive BLE dropping, but not logout or unbinding.
     var gen1ImportAccountProvider: ((UUID, String?) -> String?)?
     private(set) var gen1ImportAuthorizationID = UUID()
@@ -865,6 +866,10 @@ final class AstraA1BleManager: NSObject, ObservableObject {
         guard prepareCentralManager() else { return }
         guard !isPairingSessionActive else {
             connectLog("background connection deferred: pairing owns BLE", detail: "reason=\(reason)")
+            return
+        }
+        if let id = savedPeripheralID(), pendingUnpairProvider?(id) == true {
+            suspendConnectionForPendingUnpair(peripheralID: id)
             return
         }
         if stopBoundReconnectIfExhausted() { return }
@@ -1014,6 +1019,10 @@ final class AstraA1BleManager: NSObject, ObservableObject {
         force: Bool = false,
         systemTransportObserved: Bool = false
     ) {
+        if !isPairingSessionActive, pendingUnpairProvider?(peripheral.identifier) == true {
+            suspendConnectionForPendingUnpair(peripheralID: peripheral.identifier)
+            return
+        }
         if stopBoundReconnectIfExhausted() { return }
         guard !isManualHardReconnectCentralTransitionInProgress else {
             connectLog(
@@ -1830,6 +1839,10 @@ final class AstraA1BleManager: NSObject, ObservableObject {
               !isManualHardReconnectCentralTransitionInProgress,
               manualHardReconnectPeripheralID == nil,
               let id = savedPeripheralID() else { return false }
+        guard pendingUnpairProvider?(id) != true else {
+            suspendConnectionForPendingUnpair(peripheralID: id)
+            return false
+        }
         guard boundBLEReconnectPolicy.canRetry(now: ProcessInfo.processInfo.systemUptime) else { return false }
         if boundReconnectScanTargetID == id { return true }
         let cached = centralManager.retrievePeripherals(withIdentifiers: [id]).first
@@ -4734,6 +4747,16 @@ final class AstraA1BleManager: NSObject, ObservableObject {
     }
 
     /// 退出登录时断开 BLE，并清除已保存的设备标识。
+    func suspendConnectionForPendingUnpair(peripheralID: UUID) {
+        guard !isPairingSessionActive,
+              savedPeripheralID() == peripheralID || connectedPeripheral?.identifier == peripheralID else { return }
+        connectLog("unbind: pause old binding reconnect", detail: "target=\(peripheralID.uuidString) bindingAndCachesPreserved=true")
+        stopSystemReconnectMonitor()
+        cancelConnectWatchdog()
+        cancelAutomaticGATTRecovery(reason: "pending-cloud-unbind", resetAttempts: true)
+        cancelPairing()
+    }
+
     func disconnectAndClearSession(reason: String = #function, file: StaticString = #fileID, line: UInt = #line) {
         connectLog("disconnect and clear session requested",
                    detail: "source=\(reason) file=\(file) line=\(line) \(connectionAvailabilityDiagnosticDetail)")
@@ -4772,6 +4795,10 @@ final class AstraA1BleManager: NSObject, ObservableObject {
     @discardableResult
     func selectBoundHomeDevice(peripheralID: UUID, reason: String) -> Bool {
         guard !isPairingSessionActive, !isUserInitiatedPairingConnect else { return false }
+        if pendingUnpairProvider?(peripheralID) == true {
+            suspendConnectionForPendingUnpair(peripheralID: peripheralID)
+            return true
+        }
         // A passive home refresh can select a card without activating Bluetooth.
         guard prepareCentralManager() else { return true }
         if savedPeripheralID() == peripheralID {
@@ -4815,6 +4842,10 @@ final class AstraA1BleManager: NSObject, ObservableObject {
     func retryBoundHomeDevice(
         peripheralID: UUID, reason: String, allowAuthorizationRequest: Bool = false
     ) -> Bool {
+        guard pendingUnpairProvider?(peripheralID) != true else {
+            suspendConnectionForPendingUnpair(peripheralID: peripheralID)
+            return false
+        }
         guard !isPairingSessionActive, !isUserInitiatedPairingConnect,
               gen1OTAPeripheralID == nil, !isFirmwareUpgradeFlowBusy,
               !isManualHardReconnectCentralTransitionInProgress else { return false }
@@ -6514,6 +6545,10 @@ final class AstraA1BleManager: NSObject, ObservableObject {
     }
 
     private func connect(to peripheral: CBPeripheral, probing: Bool) {
+        if !isPairingSessionActive, !probing, pendingUnpairProvider?(peripheral.identifier) == true {
+            suspendConnectionForPendingUnpair(peripheralID: peripheral.identifier)
+            return
+        }
         // 系统层已连接时不要再 connect，否则可能永远等不到 didConnect
         if peripheral.state == .connected {
             isProbingService = probing
@@ -8381,6 +8416,11 @@ extension AstraA1BleManager: CBCentralManagerDelegate {
     }
 
     private func acceptsConnectionCallback(from peripheral: CBPeripheral, event: String) -> Bool {
+        if !isPairingSessionActive, pendingUnpairProvider?(peripheral.identifier) == true {
+            centralManager.cancelPeripheralConnection(peripheral)
+            connectLog("unbind: ignore old binding callback", detail: "event=\(event) target=\(peripheral.identifier.uuidString)")
+            return false
+        }
         let pairingTarget = userPairingTargetID
             ?? (isProbingService ? connectedPeripheral?.identifier : nil)
         let accepted = BLEConnectionTargetPolicy.acceptsCallback(

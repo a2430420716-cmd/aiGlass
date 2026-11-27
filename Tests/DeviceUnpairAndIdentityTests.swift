@@ -35,6 +35,73 @@ enum DeviceUnpairAndIdentityTests {
             check(!failed.receive(1, from: target, now: 2), "Failure is terminal for this request")
         }
 
+        let suite = "aiglass.unpair.tests." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let recovery = DeviceUnpairRecovery(accountID: 1, serialNumber: target.uuidString,
+                                            hardwareSN: "SN-A", resetConfirmed: true, forceAllowed: false)
+        DeviceUnpairRecoveryStore.save(recovery, defaults: defaults)
+        check(DeviceUnpairRecoveryStore.pending(accountID: 1, serialNumber: target.uuidString.lowercased(), defaults: defaults) == recovery,
+              "Acknowledged reset survives re-reading by account and case-insensitive UUID")
+        check(DeviceUnpairRecoveryStore.pending(accountID: 2, serialNumber: target.uuidString, defaults: defaults) == nil,
+              "Another account cannot reuse reset confirmation")
+        check(DeviceUnpairRecoveryStore.blocksReconnect(accountID: 1, serialNumber: target.uuidString, defaults: defaults),
+              "An uncertain cloud unbind blocks old binding reconnect")
+        check(!DeviceUnpairRecoveryStore.blocksReconnect(accountID: 1, serialNumber: other.uuidString, defaults: defaults),
+              "Other glasses are not blocked")
+        check(!DeviceUnpairRecoveryStore.blocksReconnect(accountID: 2, serialNumber: target.uuidString, defaults: defaults),
+              "Another loaded account is not blocked")
+        check(DeviceUnpairRecoveryStore.blocksReconnect(accountID: nil, serialNumber: target.uuidString, defaults: defaults),
+              "Known pending UUID waits until account identity is loaded")
+        let present: [String: Any] = ["id": 1, "device": [["serial_number": target.uuidString, "sn": "SN-A"]]]
+        let absent: [String: Any] = ["id": 1, "device": [[String: Any]]()]
+        check(DeviceUnpairRecovery.bindingPresence(in: present, accountID: 1, serialNumber: target.uuidString, hardwareSN: "SN-A") == true,
+              "A fresh bound snapshot requires completing cloud unbind")
+        check(DeviceUnpairRecovery.bindingPresence(in: absent, accountID: 1, serialNumber: target.uuidString, hardwareSN: "SN-A") == false,
+              "A complete empty snapshot proves absence without repeat POST or reset")
+        check(DeviceUnpairRecovery.bindingPresence(in: present, accountID: 2, serialNumber: target.uuidString, hardwareSN: "SN-A") == nil,
+              "Wrong account cannot prove unbind success")
+        check(DeviceUnpairRecovery.bindingPresence(in: ["id": 1], accountID: 1, serialNumber: target.uuidString, hardwareSN: "SN-A") == nil,
+              "Missing device list is not proof of removal")
+        check(DeviceUnpairRecovery.bindingPresence(in: ["id": 1, "device": [[String: Any]()] ], accountID: 1,
+              serialNumber: target.uuidString, hardwareSN: "SN-A") == nil,
+              "Malformed rows cannot turn uncertain unbind into success")
+        DeviceUnpairRecoveryStore.remove(accountID: 2, serialNumber: target.uuidString, defaults: defaults)
+        check(DeviceUnpairRecoveryStore.pending(accountID: 1, serialNumber: target.uuidString, defaults: defaults) != nil,
+              "Cleanup for another account cannot discard recovery")
+        DeviceUnpairRecoveryStore.remove(accountID: 1, serialNumber: target.uuidString, defaults: defaults)
+        check(!DeviceUnpairRecoveryStore.blocksReconnect(accountID: 1, serialNumber: target.uuidString, defaults: defaults),
+              "Confirmed cleanup releases only the affected target")
+
+        let forcedRecovery = DeviceUnpairRecovery(accountID: 1, serialNumber: other.uuidString,
+                                                  hardwareSN: "", resetConfirmed: false, forceAllowed: true)
+        DeviceUnpairRecoveryStore.save(forcedRecovery, defaults: defaults)
+        check(DeviceUnpairRecoveryStore.pending(accountID: 1, serialNumber: other.uuidString, defaults: defaults)?.forceAllowed == true,
+              "User-confirmed offline server-only removal retains that exact target's consent")
+        check(DeviceUnpairRecoveryStore.pending(accountID: 1, serialNumber: other.uuidString, defaults: defaults)?.resetConfirmed == false,
+              "Offline force removal never pretends device data was erased")
+        check(DeviceUnpairRecovery.bindingPresence(in: ["id": 1, "device": [["serial_number": other.uuidString, "sn": "SN-A"]]],
+              accountID: 1, serialNumber: target.uuidString, hardwareSN: "SN-A") == true,
+              "A matching physical SN prevents falsely confirming cloud removal")
+        check(DeviceUnpairRecovery.bindingPresence(in: ["id": 1, "device": [["serial_number": other.uuidString, "sn": "SN-B"]]],
+              accountID: 1, serialNumber: target.uuidString, hardwareSN: "SN-A") == false,
+              "A valid different device is not confused with the target")
+        DeviceUnpairRecoveryStore.remove(accountID: 1, serialNumber: target.uuidString, defaults: defaults)
+        check(DeviceUnpairRecoveryStore.pending(accountID: 1, serialNumber: other.uuidString, defaults: defaults) != nil,
+              "Confirmed cleanup for one target preserves another pending operation")
+
+        let regional = DeviceUnpairRecovery(accountID: 1, serialNumber: target.uuidString,
+                       hardwareSN: "SN-A", resetConfirmed: true, forceAllowed: false, backendOrigin: "region-A")
+        DeviceUnpairRecoveryStore.save(regional, defaults: defaults)
+        check(DeviceUnpairRecoveryStore.pending(accountID: 1, serialNumber: target.uuidString,
+              backendOrigin: "region-B", defaults: defaults) == nil,
+              "Equal numeric IDs on different backends are separate accounts")
+        check(!DeviceUnpairRecoveryStore.blocksReconnect(accountID: 1, serialNumber: target.uuidString,
+              backendOrigin: "region-B", defaults: defaults), "Another region does not inherit reconnect suppression")
+        DeviceUnpairRecoveryStore.remove(accountID: 1, serialNumber: target.uuidString, backendOrigin: "region-B", defaults: defaults)
+        check(DeviceUnpairRecoveryStore.pending(accountID: 1, serialNumber: target.uuidString,
+              backendOrigin: "region-A", defaults: defaults) == regional, "Another region cannot clear recovery")
+
         let mac = "CC:27:15:44:62:EB"
         check(DeviceIdentityPresentation.hardwareSN(candidates: [nil, "", "  ", target.uuidString, mac], bluetoothID: target.uuidString) == nil, "UUID/MAC/empty values cannot be displayed as hardware SN")
         check(DeviceIdentityPresentation.hardwareSN(candidates: ["G5T712604R00269"], bluetoothID: target.uuidString) == "G5T712604R00269", "A genuine hardware serial is displayed")
