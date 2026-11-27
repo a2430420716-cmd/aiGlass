@@ -927,7 +927,7 @@ struct GlassesSettingsView: View {
         if voiceWakeUpState.phase == .ready || voiceWakeUpState.phase == .setting {
             SettingsToggleRow(
                 title: L10n.t("语音唤醒", "Voice wake-up"),
-                subtitle: L10n.t("开启后，说“Hi MOCO”可唤醒语音助手", "When enabled, say \"Hi MOCO\" to wake up the voice assistant."),
+                subtitle: L10n.t("开启后，可通过说出“嗨，眸刻”或“嘿，眸刻”唤醒语音助手", "When enabled, say \"Hi MOCO\" or \"Hey MOCO\" to wake up the voice assistant."),
                 isOn: Binding(
                     get: { voiceWakeUpState.enabled ?? false },
                     set: { updateVoiceWakeUp($0) }
