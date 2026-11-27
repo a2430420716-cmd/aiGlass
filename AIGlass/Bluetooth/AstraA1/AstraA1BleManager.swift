@@ -4543,9 +4543,7 @@ final class AstraA1BleManager: NSObject, ObservableObject {
             print("\(logTag) pairWithDiscoveredDevice missing peripheral \(id.uuidString)")
             return false
         }
-        let name = PairingDeviceNamePolicy.discoveredName(
-            advertised: pairingAdvertisedNames[id], cached: peripheral.name
-        )
+        let name = pairingAdvertisedNames[id] ?? ""
         guard discoveredPairingDevices.contains(where: { $0.id == id }),
               PairingDeviceNamePolicy.matchesModel(pairingModelNameFilter, deviceName: name) else { return false }
 
@@ -5838,7 +5836,7 @@ final class AstraA1BleManager: NSObject, ObservableObject {
         }
         centralManager.scanForPeripherals(
             withServices: nil,
-            options: [CBCentralManagerScanOptionAllowDuplicatesKey: false]
+            options: [CBCentralManagerScanOptionAllowDuplicatesKey: isManualPairingScan]
         )
 
         if !isManualPairingScan {
@@ -5853,7 +5851,7 @@ final class AstraA1BleManager: NSObject, ObservableObject {
                     if !self.centralManager.isScanning {
                         self.centralManager.scanForPeripherals(
                             withServices: nil,
-                            options: [CBCentralManagerScanOptionAllowDuplicatesKey: false]
+                            options: [CBCentralManagerScanOptionAllowDuplicatesKey: true]
                         )
                     }
                     self.schedulePairingScanTimeout()
@@ -5876,7 +5874,7 @@ final class AstraA1BleManager: NSObject, ObservableObject {
                 if !self.centralManager.isScanning {
                     self.centralManager.scanForPeripherals(
                         withServices: nil,
-                        options: [CBCentralManagerScanOptionAllowDuplicatesKey: false]
+                        options: [CBCentralManagerScanOptionAllowDuplicatesKey: true]
                     )
                 }
                 self.schedulePairingScanTimeout()
@@ -6402,7 +6400,10 @@ final class AstraA1BleManager: NSObject, ObservableObject {
     ) {
         // Every admission path must match the selected product independently of
         // device_type; a compatible GATT service never authorizes another series.
-        guard PairingDeviceNamePolicy.matchesModel(pairingModelNameFilter, deviceName: displayName) else { return }
+        // A delayed GATT result must use the latest actual advertisement, not
+        // the name captured when its probe started or CoreBluetooth's cache.
+        guard let displayName = pairingAdvertisedNames[peripheral.identifier],
+              PairingDeviceNamePolicy.matchesModel(pairingModelNameFilter, deviceName: displayName) else { return }
         discoveredPeripherals[peripheral.identifier] = peripheral
 
         if let index = discoveredPairingDevices.firstIndex(where: { $0.id == peripheral.identifier }) {
@@ -6441,7 +6442,7 @@ final class AstraA1BleManager: NSObject, ObservableObject {
         if !centralManager.isScanning {
             centralManager.scanForPeripherals(
                 withServices: nil,
-                options: [CBCentralManagerScanOptionAllowDuplicatesKey: false]
+                options: [CBCentralManagerScanOptionAllowDuplicatesKey: isManualPairingScan]
             )
         }
         schedulePairingScanTimeout()
@@ -6464,7 +6465,7 @@ final class AstraA1BleManager: NSObject, ObservableObject {
         if !centralManager.isScanning {
             centralManager.scanForPeripherals(
                 withServices: nil,
-                options: [CBCentralManagerScanOptionAllowDuplicatesKey: false]
+                options: [CBCentralManagerScanOptionAllowDuplicatesKey: true]
             )
         }
         schedulePairingScanTimeout()
@@ -7041,12 +7042,37 @@ final class AstraA1BleManager: NSObject, ObservableObject {
         print("\(logTag) probe candidate \(peripheral.identifier.uuidString) rssi=\(value), queue=\(probeCandidates.count)")
     }
 
-    private func nameMatchesPairingModelName(
+    private func updatePairingScanName(
         _ peripheral: CBPeripheral,
         advertisementData: [String: Any]
     ) -> Bool {
-        let name = resolvedName(for: peripheral, advertisementData: advertisementData)
-        return PairingDeviceNamePolicy.matchesModel(pairingModelNameFilter, deviceName: name)
+        let id = peripheral.identifier
+        if let advertised = PairingDeviceNamePolicy.firstNonEmpty([
+            advertisementData[CBAdvertisementDataLocalNameKey] as? String
+        ]) {
+            let previous = pairingAdvertisedNames[id]
+            pairingAdvertisedNames[id] = advertised
+            if previous != advertised {
+                connectLog("pairing advertised name updated", detail: "id=\(id.uuidString) previous=\(previous ?? "none") current=\(advertised) cached=\(peripheral.name ?? "none") selectedModel=\(pairingModelNameFilter ?? "none")")
+            }
+        }
+        // A nameless packet cannot establish a model using the system's stale
+        // name. Once observed, this search's latest Local Name survives it.
+        let name = pairingAdvertisedNames[id] ?? ""
+        guard PairingDeviceNamePolicy.matchesModel(pairingModelNameFilter, deviceName: name) else {
+            let wasListed = discoveredPeripherals[id] != nil
+            discoveredPeripherals.removeValue(forKey: id)
+            if discoveredPairingDevices.contains(where: { $0.id == id }) {
+                discoveredPairingDevices.removeAll { $0.id == id }
+            }
+            probeCandidates.removeAll { $0.peripheral.identifier == id }
+            probedIDs.remove(id)
+            if wasListed {
+                connectLog("pairing candidate removed: model changed", detail: "id=\(id.uuidString) current=\(name) selectedModel=\(pairingModelNameFilter ?? "none")")
+            }
+            return false
+        }
+        return true
     }
 
     private func registerNameMatchedPairingDevice(
@@ -7096,6 +7122,9 @@ final class AstraA1BleManager: NSObject, ObservableObject {
 
         while let candidate = probeCandidates.first {
             probeCandidates.removeFirst()
+            if isManualPairingScan,
+               !PairingDeviceNamePolicy.matchesModel(pairingModelNameFilter,
+                   deviceName: pairingAdvertisedNames[candidate.peripheral.identifier] ?? "") { continue }
             if probedIDs.contains(candidate.peripheral.identifier) { continue }
             probedIDs.insert(candidate.peripheral.identifier)
             activeProbeRSSI = candidate.rssi
@@ -7119,7 +7148,7 @@ final class AstraA1BleManager: NSObject, ObservableObject {
         if !centralManager.isScanning {
             centralManager.scanForPeripherals(
                 withServices: nil,
-                options: [CBCentralManagerScanOptionAllowDuplicatesKey: false]
+                options: [CBCentralManagerScanOptionAllowDuplicatesKey: isManualPairingScan]
             )
         }
         guard !shouldPauseBackgroundProbe() else { return }
@@ -7863,7 +7892,7 @@ final class AstraA1BleManager: NSObject, ObservableObject {
     private func resolvedName(for peripheral: CBPeripheral, advertisementData: [String: Any]) -> String {
         PairingDeviceNamePolicy.discoveredName(
             advertised: advertisementData[CBAdvertisementDataLocalNameKey] as? String,
-            cached: peripheral.name
+            cached: isManualPairingScan ? pairingAdvertisedNames[peripheral.identifier] : peripheral.name
         )
     }
 
@@ -8297,9 +8326,8 @@ extension AstraA1BleManager: CBCentralManagerDelegate {
             if isManualPairingScan {
                 // device_type selects the protocol; raw model_name still limits the
                 // products shown, just as Android's selected-model scan does.
-                guard nameMatchesPairingModelName(peripheral, advertisementData: advertisementData) else { return }
                 let isFirstMatchingAdvertisement = pairingAdvertisedNames[peripheral.identifier] == nil
-                pairingAdvertisedNames[peripheral.identifier] = resolvedName(for: peripheral, advertisementData: advertisementData)
+                guard updatePairingScanName(peripheral, advertisementData: advertisementData) else { return }
                 if isFirstMatchingAdvertisement {
                     connectLog("pairing advertisement matched", detail: "id=\(peripheral.identifier.uuidString) name=\(pairingAdvertisedNames[peripheral.identifier] ?? "") model=\(pairingModelNameFilter ?? "nil") rssi=\(RSSI.intValue) advertisedGeneration=\(advertisedProtocolGeneration(advertisementData).rawValue) callbackDelaySeconds=\(max(0, ProcessInfo.processInfo.systemUptime - callbackUptime))")
                 }
@@ -8766,9 +8794,7 @@ extension AstraA1BleManager: CBPeripheralDelegate {
             }
 
             if isPairingSessionActive && isProbingService {
-                let name = PairingDeviceNamePolicy.discoveredName(
-                    advertised: pairingAdvertisedNames[peripheral.identifier], cached: peripheral.name
-                )
+                let name = pairingAdvertisedNames[peripheral.identifier] ?? ""
                 guard PairingDeviceNamePolicy.matchesModel(pairingModelNameFilter, deviceName: name) else {
                     handleProbeFailed(reason: "selected model name mismatch")
                     return
