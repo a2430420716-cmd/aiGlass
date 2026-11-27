@@ -110,6 +110,7 @@ jobs:
         run: |
           xcrun swiftc -module-cache-path "$RUNNER_TEMP/translation-audio-cache" AIGlass/Network/TranslationAudioSessionState.swift Tests/TranslationAudioSessionTests.swift -o "$RUNNER_TEMP/translation-audio-tests"
           "$RUNNER_TEMP/translation-audio-tests"
+          bash Tests/run-translation-language-tests.sh
           bash Tests/run-translation-pcm-playback-tests.sh
           bash Tests/run-simultaneous-translation-share-tests.sh
           bash Tests/run-simultaneous-playback-switch-tests.sh
