@@ -41,7 +41,7 @@ let CBAdvertisementDataLocalNameKey = "local-name"
 let CBAdvertisementDataIsConnectable = "connectable"
 struct CBPeripheral { let identifier: UUID; let name: String? }
 enum L10n { static func t(_ zh: String, _ en: String) -> String { en } }
-""" + block(text, 'struct DiscoveredBLEDevice:') + '\n' + block(text, 'enum PairingProbeStartPolicy {') + """
+""" + block(text, 'struct DiscoveredBLEDevice:') + '\n' + block(text, 'enum PairingScanDiscoveryPolicy {') + '\n' + block(text, 'enum PairingProbeStartPolicy {') + """
 final class PairingNameScanProbe {
     var pairingModelNameFilter: String? = "L2"
     var pairingDeviceTypeFilter: APIDeviceType? = .firstGeneration

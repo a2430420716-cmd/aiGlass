@@ -10,6 +10,21 @@ struct DiscoveredBLEDevice: Identifiable, Equatable {
     let rssi: Int
 }
 
+enum PairingScanDiscoveryPolicy {
+    static func keepsScanning(pairingActive: Bool, manualPairing: Bool,
+                              probing: Bool, userConnecting: Bool) -> Bool {
+        pairingActive && manualPairing && probing && !userConnecting
+    }
+
+    static func acceptsAdvertisement(scanning: Bool, hasStartedConnect: Bool,
+                                     pairingActive: Bool, manualPairing: Bool,
+                                     probing: Bool, userConnecting: Bool) -> Bool {
+        (scanning && !hasStartedConnect)
+            || keepsScanning(pairingActive: pairingActive, manualPairing: manualPairing,
+                             probing: probing, userConnecting: userConnecting)
+    }
+}
+
 enum PairingProbeStartPolicy {
     /// Pairing should verify the first candidate promptly, without restarting
     /// its timer for every subsequent advertisement. Background scans keep
@@ -6518,7 +6533,15 @@ final class AstraA1BleManager: NSObject, ObservableObject {
         isProbingService = probing
         cancelScanTimeout()
         cancelProbeStart()
-        stopScan()
+        // Service checks stay serial, but other glasses can keep advertising.
+        if !PairingScanDiscoveryPolicy.keepsScanning(
+            pairingActive: isPairingSessionActive, manualPairing: isManualPairingScan,
+            probing: probing, userConnecting: isUserInitiatedPairingConnect
+        ) {
+            stopScan()
+        } else {
+            connectLog("pairing scan retained during probe", detail: "target=\(peripheral.identifier.uuidString) queued=\(probeCandidates.count)")
+        }
 
         connectedPeripheral = peripheral
         reconnectPeripheral = peripheral
@@ -7033,12 +7056,10 @@ final class AstraA1BleManager: NSObject, ObservableObject {
         guard !probeCandidates.contains(where: { $0.peripheral.identifier == peripheral.identifier }) else { return }
 
         let candidate = ProbeCandidate(peripheral: peripheral, rssi: value)
-        if isManualPairingScan, shouldPrioritizeProbe(peripheral) {
-            probeCandidates.insert(candidate, at: 0)
-        } else {
-            probeCandidates.append(candidate)
-            probeCandidates.sort { $0.rssi > $1.rssi }
-        }
+        // All manual candidates already match the selected current broadcast
+        // name. Verify stronger candidates first instead of the cached L1 prefix.
+        probeCandidates.append(candidate)
+        probeCandidates.sort { $0.rssi > $1.rssi }
         print("\(logTag) probe candidate \(peripheral.identifier.uuidString) rssi=\(value), queue=\(probeCandidates.count)")
     }
 
@@ -7087,17 +7108,6 @@ final class AstraA1BleManager: NSObject, ObservableObject {
             displayName: displayName.isEmpty ? L10n.t("未知设备", "Unknown device") : displayName,
             rssi: rssi.intValue
         )
-    }
-
-    private func shouldPrioritizeProbe(_ peripheral: CBPeripheral) -> Bool {
-        guard let name = peripheral.name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else {
-            return false
-        }
-        if let modelName = pairingModelNameFilter, !modelName.isEmpty {
-            if name.localizedCaseInsensitiveContains(modelName) { return true }
-        }
-        let upper = name.uppercased()
-        return upper.contains("G5T71") || upper.hasPrefix("L1")
     }
 
     private func startProbingIfNeeded() {
@@ -8296,7 +8306,13 @@ extension AstraA1BleManager: CBCentralManagerDelegate {
         let callbackUptime = ProcessInfo.processInfo.systemUptime
         Task { @MainActor in
             guard central === centralManager else { return }
-            guard case .scanning = connectionState, !hasStartedConnect else { return }
+            let scanning: Bool
+            if case .scanning = connectionState { scanning = true } else { scanning = false }
+            guard PairingScanDiscoveryPolicy.acceptsAdvertisement(
+                scanning: scanning, hasStartedConnect: hasStartedConnect,
+                pairingActive: isPairingSessionActive, manualPairing: isManualPairingScan,
+                probing: isProbingService, userConnecting: isUserInitiatedPairingConnect
+            ) else { return }
 
             logDiscoveredPeripheral(peripheral, advertisementData: advertisementData, rssi: RSSI)
 

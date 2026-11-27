@@ -273,6 +273,25 @@ import Foundation
               "Coordinator forwards only the current matching UUID")
         rows.selectedAPIModelName = nil
         check(rows.discoveredPairingDevices.isEmpty, "Missing selection cannot display all devices of a generation")
+        check(PairingScanDiscoveryPolicy.acceptsAdvertisement(scanning: true, hasStartedConnect: false,
+              pairingActive: true, manualPairing: true, probing: false, userConnecting: false),
+              "An ordinary manual scan still accepts advertisements")
+        check(PairingScanDiscoveryPolicy.acceptsAdvertisement(scanning: false, hasStartedConnect: true,
+              pairingActive: true, manualPairing: true, probing: true, userConnecting: false),
+              "Verifying one glasses must not discard other manual-search advertisements")
+        check(!PairingScanDiscoveryPolicy.acceptsAdvertisement(scanning: false, hasStartedConnect: true,
+              pairingActive: true, manualPairing: true, probing: true, userConnecting: true),
+              "An explicit Pair selection closes background discovery admission")
+        check(!PairingScanDiscoveryPolicy.acceptsAdvertisement(scanning: false, hasStartedConnect: true,
+              pairingActive: true, manualPairing: false, probing: true, userConnecting: false),
+              "Bound/background reconnect discovery retains its original gates")
+        check(!PairingScanDiscoveryPolicy.acceptsAdvertisement(scanning: false, hasStartedConnect: true,
+              pairingActive: false, manualPairing: true, probing: true, userConnecting: false),
+              "A cancelled pairing session cannot keep receiving discovery callbacks")
+        check(!PairingScanDiscoveryPolicy.acceptsAdvertisement(scanning: false, hasStartedConnect: true,
+              pairingActive: true, manualPairing: true, probing: false, userConnecting: false),
+              "Ordinary active connections do not open the probe-only discovery exception")
+
         print("Pairing device names: \(assertions) assertions passed")
     }
 }
