@@ -466,6 +466,7 @@ struct AlbumView: View {
                 Text(importManager.statusText)
                     .font(AppTheme.notoSansSC(size: 15, weight: .regular))
                     .foregroundStyle(AppTheme.primaryText)
+                    .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
             }
 
