@@ -91,6 +91,7 @@ struct VisitLogPage: Decodable {
 }
 
 struct VisitLogItem: Decodable {
+    let id: Int?
     let type: Int
     let contentType: Int
     let content: String
@@ -98,6 +99,7 @@ struct VisitLogItem: Decodable {
     let createTime: String
 
     enum CodingKeys: String, CodingKey {
+        case id
         case type
         case contentType = "con_type"
         case content
@@ -112,6 +114,8 @@ struct VisitLogItem: Decodable {
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        let recordID = container.decodeFlexibleInt(forKey: .id)
+        id = recordID > 0 ? recordID : nil
         type = container.decodeFlexibleInt(forKey: .type)
         contentType = container.decodeFlexibleInt(forKey: .contentType)
         content = container.decodeFlexibleString(forKey: .content)

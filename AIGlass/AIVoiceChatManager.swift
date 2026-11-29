@@ -417,6 +417,7 @@ final class AIVoiceChatManager: ObservableObject {
                 print("[AIVoice] upload m4a bytes=\(m4a.count) frames=\(completedFrames.count) path=\(fileURL.path)")
                 defer { try? FileManager.default.removeItem(at: fileURL) }
 
+                let requestStartedAt = Date()
                 let result = try await ArkChatService.voiceChat(
                     audio: m4a,
                     fileName: fileURL.lastPathComponent,
@@ -428,17 +429,8 @@ final class AIVoiceChatManager: ObservableObject {
                     return
                 }
 
-                let answer = result.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                let asr = result.asr?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 let hasSpeech = result.hasSpeech
-
-                if !asr.isEmpty {
-                    print("[AIVoice] ASR text received but hidden to match Android chat UI: \(asr)")
-                }
-
-                if !answer.isEmpty {
-                    AIChatSession.shared.appendAIText(answer)
-                }
+                AIChatSession.shared.appendVoiceChatResponse(result, requestStartedAt: requestStartedAt)
 
                 if hasSpeech {
                     state = .speaking
