@@ -542,15 +542,13 @@ struct HomeView: View {
 
     private var photoButtonTitle: String {
         if ble.photoCompleted { return L10n.t("拍照完成", "Captured") }
-        if ble.isTakingPhoto { return L10n.t("拍照中...", "Capturing…") }
         return L10n.t("拍照", "Capture")
     }
 
     private var videoButtonTitle: String {
         if ble.videoCompleted { return L10n.t("录制完成", "Recorded") }
         if ble.isVideoStopping { return L10n.t("停止中...", "Stopping...") }
-        if ble.isVideoStarting { return L10n.t("等待确认...", "Starting…") }
-        if ble.deviceRuntimeStatus == .videoRecording || ble.isVideoRecording {
+        if ble.isVideoStarting || ble.deviceRuntimeStatus == .videoRecording || ble.isVideoRecording {
             return L10n.t("结束录像", "Stop Video")
         }
         return L10n.t("录像", "Record")

@@ -3500,6 +3500,7 @@ final class AstraA1BleManager: NSObject, ObservableObject {
         // 旧固件不回 devstatus0/actionrsp0 时，也不能让本地 busy 永久卡住。
         scheduleHomePhotoNewFileQuery()
         scheduleMediaCompletionFallback(isPhoto: true)
+        scheduleHomePhotoConfirmationQuery()
         if isBatteryTooLowForMedia {
             // The command has already been queued; the glasses own rejection/beep.
             mediaActionAlertMessage = lowBatteryMediaMessage
@@ -3538,7 +3539,7 @@ final class AstraA1BleManager: NSObject, ObservableObject {
             return
         }
         // A queued START can be silently rejected during a call. Wait for actual
-        // recording evidence before showing Stop Video or a started message.
+        // recording evidence before enabling Stop Video or showing a started message.
         isVideoStarting = true
         isVideoRecording = false
         isVideoStopping = false
@@ -3687,6 +3688,8 @@ final class AstraA1BleManager: NSObject, ObservableObject {
         guard isTakingPhoto else { return }
         if let id = homePhotoAttemptID { PhotoCaptureWatermarkStore.shared.confirm(id: id) }
         logPhotoCapture("completed", detail: "confirmed=true evidence=\(evidence)")
+        homePhotoConfirmationQueryWorkItem?.cancel()
+        homePhotoConfirmationQueryWorkItem = nil
         cancelMediaCompletionFallback()
         isTakingPhoto = false
         if deviceRuntimeStatus == .photoTaking {
@@ -3889,6 +3892,26 @@ final class AstraA1BleManager: NSObject, ObservableObject {
         mediaCompletionFallbackWorkItem = nil
     }
 
+    private var homePhotoConfirmationQueryWorkItem: DispatchWorkItem?
+
+    /// Ask for completion evidence promptly; keep the later file refresh and
+    /// bounded fallback for firmware that has not saved the photo yet.
+    private func scheduleHomePhotoConfirmationQuery() {
+        homePhotoConfirmationQueryWorkItem?.cancel()
+        guard let attemptID = homePhotoAttemptID else { return }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.isReady, self.isTakingPhoto,
+                  self.homePhotoAttemptID == attemptID,
+                  !self.isVideoStarting, !self.isVideoRecording, !self.isVideoStopping else { return }
+            self.homePhotoConfirmationQueryWorkItem = nil
+            self.logPhotoCapture("early-confirmation-query", detail: "elapsed=0.5s completion=false")
+            self.forceQueryDeviceStatus(reason: "photo-early-confirmation")
+            self.queryPendingImportFiles()
+        }
+        homePhotoConfirmationQueryWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: work)
+    }
+
     private func scheduleHomePhotoNewFileQuery() {
         homePhotoNewFileQueryWorkItem?.cancel()
         let work = DispatchWorkItem { [weak self] in
@@ -4083,6 +4106,8 @@ final class AstraA1BleManager: NSObject, ObservableObject {
         cancelMediaCompletionFallback()
         photoCompletedResetTask?.cancel()
         videoCompletedResetTask?.cancel()
+        homePhotoConfirmationQueryWorkItem?.cancel()
+        homePhotoConfirmationQueryWorkItem = nil
         homePhotoNewFileQueryWorkItem?.cancel()
         homePhotoNewFileQueryWorkItem = nil
         isTakingPhoto = false

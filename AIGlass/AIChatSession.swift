@@ -53,6 +53,11 @@ final class AIChatSession: ObservableObject {
 
     private var loadingMessageID: UUID?
     private var historyMessageIDs = Set<UUID>()
+    private var localHistoryIDs: [Int: UUID] = [:]
+    private var historyFirstSeenAt: [UUID: Date] = [:]
+    private var matchableHistoryIDs = Set<UUID>()
+    private var reconciledHistoryIDs = Set<UUID>()
+    private var liveVoiceWindows: [UUID: (start: Date, dates: ClosedRange<Date>)] = [:]
     private var currentHistoryPage = 0
     private var lastHistoryPage = 1
     private var loadedToken: String?
@@ -71,6 +76,7 @@ final class AIChatSession: ObservableObject {
         if loadedToken != token {
             messages.removeAll()
             historyMessageIDs.removeAll()
+            resetHistoryReconciliation()
             loadingMessageID = nil
             currentHistoryPage = 0
             lastHistoryPage = 1
@@ -179,6 +185,31 @@ final class AIChatSession: ObservableObject {
         )
     }
 
+    /// Keep the recognized question and its reply together in the live timeline.
+    /// Missing ASR stays absent; execution commands use the same filter as history.
+    func appendVoiceChatResponse(_ response: ImageChatResult, requestStartedAt: Date = Date()) {
+        let question = response.asr?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let answer = response.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        var kinds: [AIChatItem.Kind] = []
+        if !question.isEmpty, !AIChatRecordFilter.isExecutionCommand(question) {
+            kinds.append(.userText(question))
+        }
+        if !answer.isEmpty, !AIChatRecordFilter.isExecutionCommand(answer) {
+            kinds.append(.aiText(answer))
+        }
+        guard !kinds.isEmpty else { return }
+        let receivedAt = Date()
+        // Server creation precedes receipt. Restrict matching to this upload,
+        // allowing a small clock difference; repeated questions stay separate.
+        let window = min(requestStartedAt, receivedAt).addingTimeInterval(-5)...receivedAt.addingTimeInterval(5)
+        let items = kinds.map { AIChatItem(kind: $0, date: receivedAt) }
+        for item in items { liveVoiceWindows[item.id] = (requestStartedAt, window) }
+        let pendingItems = unreconciledLiveMessages(items, history: messages.filter { historyMessageIDs.contains($0.id) })
+        guard !pendingItems.isEmpty else { return }
+        appendTimestampIfNeeded()
+        messages.append(contentsOf: pendingItems)
+    }
+
     func appendAIText(_ text: String) {
         let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !value.isEmpty, !AIChatRecordFilter.isExecutionCommand(value) else { return }
@@ -209,6 +240,7 @@ final class AIChatSession: ObservableObject {
         messages.removeAll()
         loadingMessageID = nil
         historyMessageIDs.removeAll()
+        resetHistoryReconciliation()
         currentHistoryPage = 0
         lastHistoryPage = 1
         loadedToken = nil
@@ -232,13 +264,15 @@ final class AIChatSession: ObservableObject {
             // 接口每页为新→旧；界面按旧→新显示。
             let pageMessages = makeHistoryMessages(from: result.items.reversed())
             if refresh {
-                // 请求期间可能开始了新识图；只替换旧历史，保留实时消息/loading。
                 let liveMessages = messages.filter { !historyMessageIDs.contains($0.id) }
+                let pendingMessages = unreconciledLiveMessages(liveMessages, history: pageMessages)
                 historyMessageIDs = Set(pageMessages.map(\.id))
-                messages = pageMessages + liveMessages
+                messages = pageMessages + pendingMessages
             } else {
+                let existingIDs = Set(messages.map(\.id))
+                let newMessages = usefulTimestamps(pageMessages.filter { !existingIDs.contains($0.id) })
                 historyMessageIDs.formUnion(pageMessages.map(\.id))
-                messages.insert(contentsOf: pageMessages, at: 0)
+                messages.insert(contentsOf: newMessages, at: 0)
             }
             print(
                 "[visit_log] applied page=\(currentHistoryPage)/\(lastHistoryPage) "
@@ -249,11 +283,55 @@ final class AIChatSession: ObservableObject {
         }
     }
 
+    /// Match each new server row at most once. Text equality alone must never
+    /// collapse two genuine turns or remove pending image/voice work.
+    private func unreconciledLiveMessages(_ live: [AIChatItem], history: [AIChatItem]) -> [AIChatItem] {
+        var available = history.filter {
+            matchableHistoryIDs.contains($0.id) && !reconciledHistoryIDs.contains($0.id)
+        }
+        let remaining = live.filter { item in
+            guard let window = liveVoiceWindows[item.id],
+                  let index = available.firstIndex(where: {
+                      $0.kind == item.kind && window.dates.contains($0.date)
+                          && (historyFirstSeenAt[$0.id].map { $0 >= window.start } ?? false)
+                  }) else { return true }
+            reconciledHistoryIDs.insert(available.remove(at: index).id)
+            liveVoiceWindows[item.id] = nil
+            return false
+        }
+        return usefulTimestamps(remaining)
+    }
+
+    private func usefulTimestamps(_ items: [AIChatItem]) -> [AIChatItem] {
+        var result: [AIChatItem] = []
+        var timestamp: AIChatItem?
+        for item in items {
+            if case .timestamp = item.kind {
+                timestamp = item
+            } else {
+                if let timestamp { result.append(timestamp) }
+                timestamp = nil
+                result.append(item)
+            }
+        }
+        return result
+    }
+
+    private func resetHistoryReconciliation() {
+        localHistoryIDs.removeAll()
+        historyFirstSeenAt.removeAll()
+        matchableHistoryIDs.removeAll()
+        reconciledHistoryIDs.removeAll()
+        liveVoiceWindows.removeAll()
+    }
+
     private func makeHistoryMessages<S: Sequence>(from items: S) -> [AIChatItem]
     where S.Element == VisitLogItem {
         var result: [AIChatItem] = []
         var previousDate: Date?
+        var seenRecordIDs = Set<Int>()
         for item in items {
+            if let id = item.id, !seenRecordIDs.insert(id).inserted { continue }
             // Android 同样忽略 con_type=3（语音）。
             guard item.contentType != 3,
                   let message = makeHistoryMessage(from: item) else { continue }
@@ -276,7 +354,8 @@ final class AIChatSession: ObservableObject {
         let isUser = item.type == 1
         let text = item.content.trimmingCharacters(in: .whitespacesAndNewlines)
         let optionalText: String? = text.isEmpty ? nil : text
-        let date = parseHistoryDate(item.createTime)
+        let parsedDate = parseHistoryDate(item.createTime)
+        let date = parsedDate ?? Date()
         let kind: AIChatItem.Kind
         switch item.contentType {
         case 2:
@@ -311,7 +390,17 @@ final class AIChatSession: ObservableObject {
             guard !text.isEmpty, !AIChatRecordFilter.isExecutionCommand(text) else { return nil }
             kind = isUser ? .userText(text) : .aiText(text)
         }
-        return AIChatItem(kind: kind, date: date)
+        let id: UUID
+        if let recordID = item.id {
+            id = localHistoryIDs[recordID] ?? UUID()
+            localHistoryIDs[recordID] = id
+            if historyFirstSeenAt[id] == nil { historyFirstSeenAt[id] = Date() }
+            if parsedDate != nil { matchableHistoryIDs.insert(id) }
+            else { matchableHistoryIDs.remove(id) }
+        } else {
+            id = UUID()
+        }
+        return AIChatItem(id: id, kind: kind, date: date)
     }
 
     private func historyMediaURL(primary: String, fallback: String) -> String {
@@ -331,7 +420,7 @@ final class AIChatSession: ObservableObject {
         return looksLikeMedia ? ArkChatService.normalizeMediaURL(value) : ""
     }
 
-    private func parseHistoryDate(_ raw: String) -> Date {
+    private func parseHistoryDate(_ raw: String) -> Date? {
         for formatter in historyDateFormatters {
             if let date = formatter.date(from: raw) {
                 return date
@@ -340,7 +429,7 @@ final class AIChatSession: ObservableObject {
         if let seconds = TimeInterval(raw) {
             return Date(timeIntervalSince1970: seconds > 10_000_000_000 ? seconds / 1000 : seconds)
         }
-        return Date()
+        return nil
     }
 
     private var historyDateFormatters: [DateFormatter] {

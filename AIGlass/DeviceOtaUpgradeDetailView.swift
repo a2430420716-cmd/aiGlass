@@ -104,12 +104,6 @@ struct DeviceOtaUpgradeDetailView: View {
                     title: L10n.t("升级成功", "Update successful"),
                     subtitle: L10n.t("快去体验新版本吧！", "Try the new version now!")
                 )
-            } else if let unconfirmedMessage {
-                resultView(
-                    imageName: nil,
-                    title: L10n.t("升级结果待确认", "Update Awaiting Confirmation"),
-                    subtitle: unconfirmedMessage
-                )
             } else if let failureMessage {
                 resultView(
                     imageName: "android_ota_failure",
@@ -139,7 +133,7 @@ struct DeviceOtaUpgradeDetailView: View {
                     .padding(.horizontal, 20)
                     .padding(.bottom, 20)
 
-                if !isUpgradingForThisPage {
+                if !isUpgradingForThisPage, unconfirmedMessage == nil {
                     upgradeButton
                         .padding(.horizontal, 20)
                         .padding(.bottom, 28)
@@ -235,7 +229,7 @@ struct DeviceOtaUpgradeDetailView: View {
     }
 
     private var stayOnPageNotice: some View {
-        Text(L10n.t("升级中，请保持在此页面", "Updating… Please stay on this screen"))
+        Text(unconfirmedMessage ?? L10n.t("升级中，请保持在此页面", "Updating… Please stay on this screen"))
             .font(AppTheme.notoSansSC(size: 13, weight: .medium))
             .foregroundStyle(.red)
             .multilineTextAlignment(.center)
