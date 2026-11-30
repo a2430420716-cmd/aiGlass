@@ -8,6 +8,7 @@ import MessageUI
 struct SharePayload: Identifiable {
     let id = UUID()
     let urls: [URL]
+    let itemIDs: Set<UUID>
 }
 
 struct TextSharePayload: Identifiable {
@@ -33,7 +34,7 @@ struct SystemTextShareSheet: UIViewControllerRepresentable {
 
 struct SystemShareSheet: UIViewControllerRepresentable {
     let urls: [URL]
-    var onComplete: (() -> Void)?
+    var onComplete: ((Bool) -> Void)?
 
     func makeCoordinator() -> Coordinator {
         Coordinator(onComplete: onComplete)
@@ -65,7 +66,7 @@ struct SystemShareSheet: UIViewControllerRepresentable {
         controller.completionWithItemsHandler = { activityType, completed, returnedItems, error in
             Task { @MainActor in
                 diagnostics.recordCompletion(activityType: activityType, completed: completed, returnedItems: returnedItems, error: error)
-                coordinator.onComplete?()
+                coordinator.onComplete?(completed && error == nil)
             }
         }
         if let popover = controller.popoverPresentationController {
@@ -88,11 +89,11 @@ struct SystemShareSheet: UIViewControllerRepresentable {
     }
 
     final class Coordinator {
-        let onComplete: (() -> Void)?
+        let onComplete: ((Bool) -> Void)?
         var diagnostics: SystemShareDiagnostics?
         var sources: [MediaShareItemSource] = []
 
-        init(onComplete: (() -> Void)?) {
+        init(onComplete: ((Bool) -> Void)?) {
             self.onComplete = onComplete
         }
     }

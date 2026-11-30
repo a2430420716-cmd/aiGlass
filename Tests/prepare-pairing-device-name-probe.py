@@ -25,6 +25,7 @@ admission = block(scan, '            if isManualPairingScan {')
 methods = '\n'.join(block(text, marker).replace('private func ', 'func ', 1) for marker in (
     '    private func resolvedName(', '    private func updatePairingScanName(',
     '    private func registerNameMatchedPairingDevice(', '    private func addVerifiedPairingDevice(',
+    '    private func enqueueProbeCandidate(',
     '    func pairWithDiscoveredDevice(id:',
 ))
 coordinator_source = Path(sys.argv[3]) if len(sys.argv) > 3 else repo / 'AIGlass/PairingFlow.swift'
@@ -41,7 +42,7 @@ let CBAdvertisementDataLocalNameKey = "local-name"
 let CBAdvertisementDataIsConnectable = "connectable"
 struct CBPeripheral { let identifier: UUID; let name: String? }
 enum L10n { static func t(_ zh: String, _ en: String) -> String { en } }
-""" + block(text, 'struct DiscoveredBLEDevice:') + '\n' + block(text, 'enum PairingScanDiscoveryPolicy {') + '\n' + block(text, 'enum PairingProbeStartPolicy {') + """
+""" + block(text, 'struct DiscoveredBLEDevice:') + '\n' + block(text, 'enum PairingScanDiscoveryPolicy {') + '\n' + block(text, 'enum PairingProbeStartPolicy {') + '\n' + block(text, 'struct PairingServiceEvidence {') + """
 final class PairingNameScanProbe {
     var pairingModelNameFilter: String? = "L2"
     var pairingDeviceTypeFilter: APIDeviceType? = .firstGeneration
@@ -52,6 +53,8 @@ final class PairingNameScanProbe {
     var probeCandidates: [ProbeCandidate] = []
     var queued: [UUID] { probeCandidates.map { $0.peripheral.identifier } }
     var probedIDs: Set<UUID> = []
+    var recentPairingServices: [UUID: PairingServiceEvidence] = [:]
+    let minProbeRSSI = -75
     var isManualPairingScan = true
     var isPairingSessionActive = true
     var isUserInitiatedPairingConnect = false
@@ -63,10 +66,6 @@ final class PairingNameScanProbe {
     func connectLog(_ event: String, detail: String) {}
     func advertisedProtocolGeneration(_ data: [String: Any]) -> DeviceGeneration {
         data["generation"] as? DeviceGeneration ?? .unknown
-    }
-    func enqueueProbeCandidate(_ peripheral: CBPeripheral, rssi: NSNumber) {
-        guard !probeCandidates.contains(where: { $0.peripheral.identifier == peripheral.identifier }) else { return }
-        probeCandidates.append(ProbeCandidate(peripheral: peripheral, rssi: rssi.intValue))
     }
     func scheduleProbeStart() {}
     func stopPairingListProbe() { stoppedProbes += 1 }
