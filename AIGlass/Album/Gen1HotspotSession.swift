@@ -83,10 +83,9 @@ final class Gen1HotspotSession {
     /// Prefer fresh query/notification evidence; change-only firmware can fall
     /// back to its last reported standby if the current session is still idle.
     private func requireStandbyBeforeOpen(requiresFresh: Bool = false, reportSequenceBeforeClose: Int? = nil) async throws {
-        var latestStatus: Gen1DomainDeviceStatus?
-        var standby = Gen1APImportStandbyGate()
         let startedAt = ProcessInfo.processInfo.systemUptime
-        var deadline = startedAt + 3
+        let initialStatus = Gen1DomainDeviceStatus(rawValue: ble.deviceRuntimeStatus.rawValue) ?? .unknown
+        var statusWait = Gen1APImportStatusWait(startedAt: startedAt, current: initialStatus, requiresFresh: requiresFresh)
         var loggedShutdown = false
         // A fresh idle report received during the confirmed close also counts;
         // change-only firmware may not repeat it in response to another query.
@@ -94,8 +93,7 @@ final class Gen1HotspotSession {
            ble.deviceRuntimeStatusReportSequence > sequence,
            ble.deviceRuntimeStatus == .standby,
            ble.lastReportedDeviceRuntimeStatus == .standby {
-            latestStatus = .standby
-            standby.observe(.standby, at: startedAt)
+            statusWait.observe(.standby, at: startedAt)
         }
         var latestCommand: UInt8?
         let observation = ble.gen1ControlSubject.sink { [weak self] frame in
@@ -107,34 +105,28 @@ final class Gen1HotspotSession {
                     || frame.command == Gen1Commands.deviceStatusChanged) else { return }
             latestCommand = frame.command
             let status = Gen1DeviceStatusMapper.toDomainStatus(rawStatus)
-            latestStatus = status
             let now = ProcessInfo.processInfo.systemUptime
-            standby.observe(status, at: now)
-            if status == .shuttingDown {
-                deadline = startedAt + 10
-            } else if status == .standby {
-                deadline = min(startedAt + 10, max(deadline, now + Gen1APImportStandbyGate.settleInterval + 0.1))
-            }
+            statusWait.observe(status, at: now)
         }
         defer { observation.cancel() }
         try Task.checkCancellation()
         guard ble.isGen1MediaImportCurrent(identity) else { throw Gen1APImportError.targetChanged }
-        DebugLogStore.logWiFi("开启热点前查询最新设备状态", detail: "command=0x72 target=\(identity.targetID) cachedStatus=\(ble.deviceRuntimeStatus) queryTimeout=3s shutdownWait=10s standbyStable=0.75s")
+        DebugLogStore.logWiFi("开启热点前查询最新设备状态", detail: "command=0x72 target=\(identity.targetID) cachedStatus=\(ble.deviceRuntimeStatus) queryTimeout=3s bootRecovery=\(statusWait.waitsForBoot) bootWaitLimit=30s shutdownWait=10s standbyStable=0.75s")
         guard ble.sendGen1Command(command: Gen1Commands.deviceStatusQuery) else {
             throw Gen1APImportError.statusUnconfirmed
         }
-        while ProcessInfo.processInfo.systemUptime < deadline {
+        while ProcessInfo.processInfo.systemUptime < statusWait.deadline {
             try Task.checkCancellation()
             guard ble.isGen1MediaImportCurrent(identity) else { throw Gen1APImportError.targetChanged }
-            if let latestStatus {
+            if let latestStatus = statusWait.latestStatus {
                 if latestStatus == .shuttingDown {
                     if !loggedShutdown {
-                        DebugLogStore.logWiFi("开启热点前等待主控收尾", detail: "target=\(identity.targetID) freshDeviceReport=true timeout=10s openSent=false")
+                        DebugLogStore.logWiFi("开启热点前等待主控收尾", detail: "target=\(identity.targetID) freshDeviceReport=true bootRecovery=\(statusWait.waitsForBoot) remainingSeconds=\(max(0, statusWait.deadline - ProcessInfo.processInfo.systemUptime)) openSent=false")
                         loggedShutdown = true
                     }
                 } else {
                     try Gen1APImportProtocol.requireStandby(fresh: latestStatus, current: .unknown, lastReported: .unknown)
-                    if standby.isReady(at: ProcessInfo.processInfo.systemUptime) {
+                    if statusWait.isReady(at: ProcessInfo.processInfo.systemUptime) {
                         DebugLogStore.logWiFi("开启热点前状态确认", detail: "freshDeviceReport=true sourceCommand=\(latestCommand.map { String(format: "0x%02X", $0) } ?? "none") status=\(latestStatus) stableStandby=true allowOpen=true target=\(identity.targetID)")
                         return
                     }
@@ -144,18 +136,18 @@ final class Gen1HotspotSession {
         }
         try Task.checkCancellation()
         guard ble.isGen1MediaImportCurrent(identity) else { throw Gen1APImportError.targetChanged }
-        if latestStatus != nil {
+        if statusWait.latestStatus != nil {
             // A fresh shutdown/unstable standby must never fall back to old idle.
             throw Gen1APImportError.deviceBusy
         }
-        if requiresFresh {
-            DebugLogStore.logWiFi("自动重试未取得新的空闲回报，停止重开热点", detail: "target=\(identity.targetID) retry=1/1 openSent=false cachedStandbyNotAccepted=true")
+        if requiresFresh || statusWait.waitsForBoot {
+            DebugLogStore.logWiFi("等待结束仍未取得新的设备状态，未开启热点", detail: "target=\(identity.targetID) bootRecovery=\(statusWait.waitsForBoot) requiresFresh=\(requiresFresh) elapsedSeconds=\(ProcessInfo.processInfo.systemUptime - startedAt) openSent=false cachedStandbyNotAccepted=true")
             throw Gen1APImportError.statusUnconfirmed
         }
         let current = Gen1DomainDeviceStatus(rawValue: ble.deviceRuntimeStatus.rawValue) ?? .unknown
         let reported = Gen1DomainDeviceStatus(rawValue: ble.lastReportedDeviceRuntimeStatus.rawValue) ?? .unknown
         do {
-            try Gen1APImportProtocol.requireStandby(fresh: latestStatus, current: current, lastReported: reported)
+            try Gen1APImportProtocol.requireStandby(fresh: nil, current: current, lastReported: reported)
             DebugLogStore.logWiFi("状态查询无回包，兼容设备已报告的空闲状态", detail: "target=\(identity.targetID) current=\(current) lastReported=\(reported) freshReport=false fallback=reportedStandby deviceBusyReplyStillRequired=true")
         } catch {
             DebugLogStore.logWiFi("状态未满足空闲条件，未开启热点", detail: "target=\(identity.targetID) current=\(current) lastReported=\(reported) openSent=false wifiApply=false error=\(error.localizedDescription)")

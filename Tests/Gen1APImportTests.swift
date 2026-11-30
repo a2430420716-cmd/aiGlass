@@ -10,6 +10,7 @@ struct Gen1APImportTests {
     }
 
     static func main() throws {
+        try testRebootStatusWait()
         var standbyGate = Gen1APImportStandbyGate()
         expect(!standbyGate.isReady(at: 0), "No idle report cannot authorize import")
         standbyGate.observe(.standby, at: 1)
@@ -126,5 +127,49 @@ struct Gen1APImportTests {
         do { _ = try inbox.prepare(targetID: target, fileName: "../photo.jpg"); preconditionFailure("Traversal accepted") }
         catch { expect(error as? Gen1APImportError == .invalidFileName, "Reject unsafe source path") }
         print("Gen1 AP import: \(checks) assertions passed")
+    }
+
+    static func testRebootStatusWait() throws {
+        // Captured 09:22 trace, relative to the import query: shutdown at
+        // 10.991s, standby at 12.852s. The old 3-second deadline rejected it.
+        var reboot = Gen1APImportStatusWait(startedAt: 100, current: .unknown, requiresFresh: false)
+        expect(reboot.waitsForBoot && reboot.deadline == 130, "Unknown after reconnect gets a bounded boot window")
+        expect(!reboot.isReady(at: 103), "A longer wait does not authorize opening an unknown device")
+        expect(!reboot.isReady(at: 108), "Silence during boot cannot become assumed idle")
+        reboot.observe(.shuttingDown, at: 110.991)
+        expect(reboot.deadline == 130 && !reboot.isReady(at: 112), "Late shutdown preserves boot budget without opening hotspot")
+        reboot.observe(.standby, at: 112.852)
+        expect(!reboot.isReady(at: 113.5), "Fresh standby must still settle")
+        expect(reboot.isReady(at: 113.603), "The logged boot sequence can continue in the same import attempt")
+        try Gen1APImportProtocol.requireStandby(fresh: reboot.latestStatus, current: .unknown, lastReported: .unknown)
+
+        var early = Gen1APImportStatusWait(startedAt: 0, current: .unknown, requiresFresh: false)
+        early.observe(.standby, at: 1)
+        expect(early.isReady(at: 1.75), "Early boot recovery returns without waiting the full 30 seconds")
+        early.observe(.photoTaking, at: 2)
+        expect(!early.isReady(at: 4), "A new capture revokes stable idle")
+        do {
+            try Gen1APImportProtocol.requireStandby(fresh: early.latestStatus, current: .standby, lastReported: .standby)
+            preconditionFailure("A fresh capture report must reject import")
+        } catch { expect(error as? Gen1APImportError == .deviceBusy, "Fresh busy still overrides cached idle during boot") }
+
+        var noReply = Gen1APImportStatusWait(startedAt: 0, current: .unknown, requiresFresh: false)
+        expect(!noReply.isReady(at: 30), "No replies cannot authorize open or extend timeout")
+        noReply.observe(.standby, at: 29.5)
+        expect(noReply.deadline == 30 && !noReply.isReady(at: 30.25), "An unsettled idle report cannot extend the boot limit")
+
+        var ordinary = Gen1APImportStatusWait(startedAt: 0, current: .standby, requiresFresh: false)
+        expect(!ordinary.waitsForBoot && ordinary.deadline == 3, "Normal idle import retains its short compatibility query")
+        ordinary.observe(.shuttingDown, at: 2)
+        expect(ordinary.deadline == 10, "Ordinary shutdown retains the existing ten-second wait")
+        ordinary.observe(.standby, at: 4)
+        expect(ordinary.isReady(at: 4.75), "Ordinary shutdown can settle and continue")
+
+        let retry = Gen1APImportStatusWait(startedAt: 0, current: .unknown, requiresFresh: true)
+        expect(!retry.waitsForBoot && retry.deadline == 3, "Hotspot auto-retry does not gain the boot compatibility path")
+        var invalidated = Gen1APImportStatusWait(startedAt: 0, current: .unknown, requiresFresh: false)
+        invalidated.observe(.standby, at: 1)
+        invalidated.observe(.unknown, at: 1.8)
+        expect(!invalidated.isReady(at: 4), "Fresh unknown cancels a previous stable idle window")
     }
 }

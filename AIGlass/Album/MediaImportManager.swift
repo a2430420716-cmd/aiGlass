@@ -1241,7 +1241,16 @@ final class MediaImportManager: ObservableObject {
             }
         } else if let finalError {
             let cleanupDetail = cleanupPending ? "\n\(Gen1APImportError.hotspotCleanupPending.localizedDescription)" : ""
-            state = .failed(L10n.t("已导入 \(importedNames.count) 项。\(finalError.localizedDescription)；已下载完整的原件保留在手机，可再次导入恢复。\(cleanupDetail)", "Imported \(importedNames.count) item(s). \(finalError.localizedDescription). Completed originals are retained on this phone for recovery.\(cleanupDetail)"))
+            let retainedOriginals = (try? inbox.completedEntries(for: targetID, accountID: identity.accountID)) ?? []
+            if importedNames.isEmpty, retainedOriginals.isEmpty, ssid == nil {
+                state = .failed(finalError.localizedDescription + cleanupDetail)
+            } else {
+                let recoveryDetail = retainedOriginals.isEmpty ? "" : L10n.t(
+                    "；已下载完整的原件保留在手机，可再次导入恢复。",
+                    " Completed originals are retained on this phone for recovery."
+                )
+                state = .failed(L10n.t("已导入 \(importedNames.count) 项。\(finalError.localizedDescription)\(recoveryDetail)\(cleanupDetail)", "Imported \(importedNames.count) item(s). \(finalError.localizedDescription).\(recoveryDetail)\(cleanupDetail)"))
+            }
         } else if transferFinishWarning {
             let cleanupDetail = cleanupPending
                 ? L10n.t("眼镜热点关闭尚未确认，暂不能再次导入或升级，请稍后重试。", "Hotspot shutdown is not yet confirmed. Wait before importing or upgrading again.")

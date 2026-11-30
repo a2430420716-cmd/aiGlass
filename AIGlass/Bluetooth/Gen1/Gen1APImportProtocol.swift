@@ -62,6 +62,40 @@ struct Gen1APImportStandbyGate {
     }
 }
 
+/// BLE can reconnect before the main controller has finished booting. Unknown
+/// needs a bounded recovery window, never permission to use pre-reboot idle.
+struct Gen1APImportStatusWait {
+    static let queryTimeout: TimeInterval = 3
+    static let bootTimeout: TimeInterval = 30
+    let waitsForBoot: Bool
+    private let startedAt: TimeInterval
+    private var standby = Gen1APImportStandbyGate()
+    private(set) var deadline: TimeInterval
+    private(set) var latestStatus: Gen1DomainDeviceStatus?
+
+    init(startedAt: TimeInterval, current: Gen1DomainDeviceStatus, requiresFresh: Bool) {
+        self.startedAt = startedAt
+        waitsForBoot = current == .unknown && !requiresFresh
+        deadline = startedAt + (waitsForBoot ? Self.bootTimeout : Self.queryTimeout)
+    }
+
+    mutating func observe(_ status: Gen1DomainDeviceStatus, at now: TimeInterval) {
+        latestStatus = status
+        standby.observe(status, at: now)
+        if status == .shuttingDown {
+            deadline = max(deadline, startedAt + 10)
+        } else if status == .standby {
+            let limit = startedAt + (waitsForBoot ? Self.bootTimeout : 10)
+            deadline = min(limit, max(deadline, now + Gen1APImportStandbyGate.settleInterval + 0.1))
+        }
+    }
+
+    func isReady(at now: TimeInterval) -> Bool {
+        now < deadline && standby.isReady(at: now)
+    }
+
+}
+
 enum Gen1APImportProtocol {
     /// Firmware may answer status queries using 0x73, or only notify on changes.
     /// A fresh busy/unknown report always overrides a previously recorded idle.

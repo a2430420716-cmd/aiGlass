@@ -102,6 +102,24 @@ enum DeviceUnpairAndIdentityTests {
         check(DeviceUnpairRecoveryStore.pending(accountID: 1, serialNumber: target.uuidString,
               backendOrigin: "region-A", defaults: defaults) == regional, "Another region cannot clear recovery")
 
+        var gen1Recovery = DeviceUnpairRecovery(accountID: 1, serialNumber: target.uuidString,
+            hardwareSN: "SN-A", resetConfirmed: false, forceAllowed: false, backendOrigin: "gen1-region")
+        gen1Recovery.factoryResetNotRequired = true
+        DeviceUnpairRecoveryStore.save(gen1Recovery, defaults: defaults)
+        let restored = DeviceUnpairRecoveryStore.pending(accountID: 1, serialNumber: target.uuidString,
+            backendOrigin: "gen1-region", defaults: defaults)
+        check(restored?.factoryResetNotRequired == true && restored?.resetConfirmed == false,
+              "Gen1 retry survives restart without pretending factory reset succeeded")
+        check(restored?.forceAllowed == false,
+              "A supported Gen1 unbind does not fabricate offline-force consent")
+        let legacyJSON = """
+        {"accountID":1,"serialNumber":"\(target.uuidString)","hardwareSN":"SN-A",
+         "resetConfirmed":true,"forceAllowed":false,"backendOrigin":"old-region"}
+        """
+        let legacy = try! JSONDecoder().decode(DeviceUnpairRecovery.self, from: Data(legacyJSON.utf8))
+        check(legacy.factoryResetNotRequired == nil && legacy.resetConfirmed,
+              "Existing Gen2 recovery records remain decodable after adding Gen1 state")
+
         let mac = "CC:27:15:44:62:EB"
         check(DeviceIdentityPresentation.hardwareSN(candidates: [nil, "", "  ", target.uuidString, mac], bluetoothID: target.uuidString) == nil, "UUID/MAC/empty values cannot be displayed as hardware SN")
         check(DeviceIdentityPresentation.hardwareSN(candidates: ["G5T712604R00269"], bluetoothID: target.uuidString) == "G5T712604R00269", "A genuine hardware serial is displayed")
@@ -221,6 +239,24 @@ enum DeviceUnpairAndIdentityTests {
               "A transient missing position keeps the add-device page selected")
         check(carousel.receiveVisibleIndex(2, cardOrder: cardOrder) == 2 && carousel.index == 2,
               "Swiping back from the add-device page shows the last glasses again")
+
+        carousel.synchronize(to: 0, cardOrder: cardOrder)
+        check(carousel.pendingSelection(cardOrder: cardOrder) == nil,
+              "A programmatic scroll does not request a device switch")
+        carousel.beginUserScroll()
+        _ = carousel.receiveVisibleIndex(1, cardOrder: cardOrder)
+        _ = carousel.receiveVisibleIndex(2, cardOrder: cardOrder)
+        check(carousel.pendingSelection(cardOrder: cardOrder) == 2,
+              "Only the last reported page of the swipe is eligible to connect")
+        _ = carousel.receiveVisibleIndex(3, cardOrder: cardOrder)
+        check(carousel.pendingSelection(cardOrder: cardOrder) == 3,
+              "Reaching Add Glasses replaces any preceding connection candidate")
+        check(carousel.pendingSelection(cardOrder: connectedOrder) == nil,
+              "An index from an old card order cannot connect to a different device")
+        carousel.finishUserScroll()
+        check(carousel.pendingSelection(cardOrder: cardOrder) == nil
+              && carousel.receiveVisibleIndex(0, cardOrder: cardOrder) == nil,
+              "The consumed swipe cannot be replayed by a late layout callback")
         print("Device reset/identity: \(assertions) assertions passed")
     }
 }

@@ -35,6 +35,9 @@ struct DeviceUnpairRecovery: Codable, Equatable {
     var resetConfirmed: Bool
     let forceAllowed: Bool
     var backendOrigin: String = ""
+    // Optional for compatibility with recovery records saved before this field existed.
+    // This authorizes resuming Gen1 account unbinding, never claims data was erased.
+    var factoryResetNotRequired: Bool?
 
     static func bindingPresence(in result: [String: Any], accountID: Int,
                                 serialNumber: String, hardwareSN: String) -> Bool? {

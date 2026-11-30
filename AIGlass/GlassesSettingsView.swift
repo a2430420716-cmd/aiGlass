@@ -411,7 +411,10 @@ struct GlassesSettingsView: View {
                 performUnpair(force: false)
             }
         } message: {
-            Text(L10n.t(
+            Text(settingsDeviceGeneration == .gen1G5K61 ? L10n.t(
+                "解除配对后，此眼镜将从当前账号移除，眼镜中已保存的媒体文件不会自动清除。是否继续？",
+                "Unpairing removes these glasses from your account. Saved media on the glasses will not be erased automatically. Continue?"
+            ) : L10n.t(
                 "解除配对后，眼镜端的所有数据将被清空且无法恢复，是否继续？",
                 "Unpairing will erase all data on the glasses permanently. Do you want to continue?"
             ))
@@ -1165,7 +1168,10 @@ struct GlassesSettingsView: View {
         // An offline device cannot acknowledge a reset. Use the current
         // account's bound card and ask explicitly before server-only removal.
         // A separate userinfo refresh must not block reaching this decision.
-        DebugLogStore.logConnect("unbind: settings preflight", detail: "target=\(serial) localTargetAvailable=\(isGlassesConnected) cloudConnectionIgnored=true freshBindingCheckAfterConfirmation=true next=\(isGlassesConnected ? "reset_then_unbind" : "confirm_forced_unbind")")
+        let next = isGlassesConnected
+            ? (settingsDeviceGeneration == .gen1G5K61 ? "unbind_without_reset" : "reset_then_unbind")
+            : "confirm_forced_unbind"
+        DebugLogStore.logConnect("unbind: settings preflight", detail: "target=\(serial) localTargetAvailable=\(isGlassesConnected) cloudConnectionIgnored=true freshBindingCheckAfterConfirmation=true next=\(next)")
         if isGlassesConnected {
             showUnpairConfirmation = true
         } else {

@@ -3475,6 +3475,7 @@ final class AstraA1BleManager: NSObject, ObservableObject {
 
     private var homePhotoAttemptID: UUID?
     private var homePhotoObservedTaking = false
+    private var homePhotoConfirmationTimedOut = false
     private var homePhotoBaselineCount = 0
 
     private func logPhotoCapture(_ event: String, detail: String = "") {
@@ -3485,6 +3486,7 @@ final class AstraA1BleManager: NSObject, ObservableObject {
         guard ensureMediaActionAllowed(busy: isTakingPhoto || photoCompleted) else { return }
         homePhotoAttemptID = UUID()
         homePhotoObservedTaking = false
+        homePhotoConfirmationTimedOut = false
         homePhotoBaselineCount = pendingImportFileCount
         isTakingPhoto = true
         photoCompleted = false
@@ -3617,6 +3619,7 @@ final class AstraA1BleManager: NSObject, ObservableObject {
         if receivedFromDevice {
             deviceRuntimeStatusReportSequence += 1
             lastReportedDeviceRuntimeStatus = status
+            homePhotoConfirmationTimedOut = false
         }
         let previous = deviceRuntimeStatus
         previousDeviceRuntimeStatus = previous
@@ -3865,6 +3868,7 @@ final class AstraA1BleManager: NSObject, ObservableObject {
                     return
                 }
                 self.logPhotoCapture("unconfirmed", detail: "elapsed=8s completion=false noAutomaticResend=true")
+                self.homePhotoConfirmationTimedOut = self.homePhotoAttemptID != nil
                 self.isTakingPhoto = false
                 self.mediaActionAlertMessage = L10n.t("未确认拍照完成，请重试", "Photo completion not confirmed. Please try again.")
             } else if !isPhoto, self.isVideoStopping || self.deviceRuntimeStatus == .videoRecording {
@@ -4102,6 +4106,7 @@ final class AstraA1BleManager: NSObject, ObservableObject {
         cancelHomeVideoStartConfirmation()
         homePhotoAttemptID = nil
         homePhotoObservedTaking = false
+        homePhotoConfirmationTimedOut = false
         homePhotoBaselineCount = 0
         cancelMediaCompletionFallback()
         photoCompletedResetTask?.cancel()
@@ -4834,10 +4839,16 @@ final class AstraA1BleManager: NSObject, ObservableObject {
             }
             return true
         }
+        // A timed-out local photo can leave its last reported status cached for
+        // minutes. Permit leaving that BLE session without marking it complete.
+        let expiredPhotoStatus = deviceRuntimeStatus == .photoTaking && homePhotoConfirmationTimedOut
         guard !isFirmwareUpgradeFlowBusy, gen1OTAPeripheralID == nil,
               !isAIVisionTransferBusy, !isVideoStarting, !isVideoRecording, !isVideoStopping,
               !isTakingPhoto, !isAIRecording,
-              deviceRuntimeStatus == .standby || deviceRuntimeStatus == .unknown else { return false }
+              deviceRuntimeStatus == .standby || deviceRuntimeStatus == .unknown || expiredPhotoStatus else {
+            connectLog("home card connection target blocked", detail: "reason=\(reason) id=\(peripheralID) runtime=\(deviceRuntimeStatus.name)")
+            return false
+        }
         if let oldID = savedPeripheralID() {
             guard !gen1HotspotCleanup.isPending(oldID) else { return false }
             homeSelectionRetryPolicies[oldID] = boundBLEReconnectPolicy
@@ -4854,7 +4865,7 @@ final class AstraA1BleManager: NSObject, ObservableObject {
         standingConnectAllowed = true
         reconnectPeripheral = centralManager.state == .poweredOn
             ? centralManager.retrievePeripherals(withIdentifiers: [peripheralID]).first : nil
-        connectLog("home card connection target selected", detail: "reason=\(reason) id=\(peripheralID.uuidString) failedAttempts=\(boundBLEReconnectPolicy.failedAttempts)")
+        connectLog("home card connection target selected", detail: "reason=\(reason) id=\(peripheralID.uuidString) failedAttempts=\(boundBLEReconnectPolicy.failedAttempts) previousPhotoTimedOut=\(expiredPhotoStatus)")
         ensureConnected(reason: reason)
         if !isReady, !isConnectionInProgress {
             _ = reconnectSavedPeripheralWithoutSystemConnection(source: reason)
@@ -5105,7 +5116,7 @@ final class AstraA1BleManager: NSObject, ObservableObject {
     func resetDeviceBeforeUnpair() async throws {
         try Task.checkCancellation()
         guard unpairFactoryResetConfirmation == nil,
-              deviceGeneration != .unknown, isDeviceAvailable,
+              deviceGeneration == .gen2, isDeviceAvailable,
               !isFirmwareUpgradeFlowBusy,
               let targetID = connectedPeripheral?.identifier else {
             throw ImportBLEError.failed(L10n.t("请连接当前眼镜后重试解绑", "Connect these glasses before unpairing"))
