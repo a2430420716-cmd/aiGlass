@@ -26,6 +26,9 @@ enum PairingScanDiscoveryPolicy {
 }
 
 enum PairingProbeStartPolicy {
+    static let manualMinimumRSSI = -95
+    static let manualPhaseTimeout: TimeInterval = 5
+
     /// Pairing should verify the first candidate promptly, without restarting
     /// its timer for every subsequent advertisement. Background scans keep
     /// their existing debounce interval.
@@ -34,6 +37,20 @@ enum PairingProbeStartPolicy {
     ) -> TimeInterval? {
         guard !isManualPairing || !hasScheduledStart else { return nil }
         return isManualPairing ? 0.2 : defaultDelay
+    }
+}
+
+/// Reuse a recent service check only after a new scan observes the same name
+/// from the same peripheral. The actual Pair connection still checks services.
+struct PairingServiceEvidence {
+    static let lifetime: TimeInterval = 45
+    let name: String
+    let generation: DeviceGeneration
+    let verifiedAt: TimeInterval
+
+    func permitsListing(name: String, type: APIDeviceType, now: TimeInterval) -> Bool {
+        self.name == name && !name.isEmpty && type.matches(generation)
+            && now >= verifiedAt && now - verifiedAt < Self.lifetime
     }
 }
 
@@ -408,6 +425,7 @@ final class AstraA1BleManager: NSObject, ObservableObject {
     private var loggedPeripheralIDs = Set<UUID>()
     private var probeCandidates: [ProbeCandidate] = []
     private var probedIDs = Set<UUID>()
+    private var recentPairingServices: [UUID: PairingServiceEvidence] = [:]
     /// 配对弹窗：仅扫描并展示列表，用户点「配对」后再连接。
     private var isPairingSessionActive = false
     private var isManualPairingScan = false
@@ -1999,11 +2017,18 @@ final class AstraA1BleManager: NSObject, ObservableObject {
         gattDiscoveryAttempt += 1
         peripheral.delegate = self
         updateState(.discoveringServices)
+        // Listing only needs the glasses protocol services to verify generation.
+        // Full discovery is still needed when pairing, including battery services.
+        let requestedServices = PairingScanDiscoveryPolicy.keepsScanning(
+            pairingActive: isPairingSessionActive, manualPairing: isManualPairingScan,
+            probing: isProbingService, userConnecting: isUserInitiatedPairingConnect
+        ) ? Self.supportedServiceUUIDs : nil
+        let requestedUUIDs = requestedServices?.map(\.uuidString).joined(separator: ",") ?? "all"
         connectLog(
             "discoverServices",
-            detail: "reason=\(reason) attempt=\(gattDiscoveryAttempt) peripheralState=\(peripheralStateDescription(peripheral.state)) requestedServiceUUIDs=all"
+            detail: "reason=\(reason) attempt=\(gattDiscoveryAttempt) peripheralState=\(peripheralStateDescription(peripheral.state)) requestedServiceUUIDs=\(requestedUUIDs)"
         )
-        peripheral.discoverServices(nil)
+        peripheral.discoverServices(requestedServices)
         startConnectWatchdog(for: peripheral)
     }
 
@@ -6956,7 +6981,8 @@ final class AstraA1BleManager: NSObject, ObservableObject {
             ? systemTransportConnectGraceSeconds
             : standingConnectRetryIntervalSeconds
         let timeout = timeoutOverride
-            ?? (isStandingAttempt ? standingTimeout : connectWatchdogSeconds)
+            ?? (isProbingService && isManualPairingScan ? PairingProbeStartPolicy.manualPhaseTimeout
+                : (isStandingAttempt ? standingTimeout : connectWatchdogSeconds))
         let token: GATTWatchdogToken
         if isStandingAttempt {
             // A2DP audio, cached identity and connection-event registration are
@@ -7006,6 +7032,11 @@ final class AstraA1BleManager: NSObject, ObservableObject {
                 guard isStandingConnect, peripheral.state == .connecting else { return }
             }
 
+            if self.isProbingService && self.isPairingSessionActive {
+                self.handleProbeFailed(reason: "probe \(phase) timed out")
+                return
+            }
+
             if peripheral.state == .connected {
                 // 连接对象仍保留上一轮完整服务/通知句柄时，说明状态被重复回调误改。
                 // 直接恢复 ready，禁止 watchdog 反复 discoverServices 且计数不增长。
@@ -7017,10 +7048,6 @@ final class AstraA1BleManager: NSObject, ObservableObject {
                         detail: "id=\(peripheral.identifier.uuidString)"
                     )
                     self.markReadyIfNeeded()
-                    return
-                }
-                if self.isProbingService && self.isPairingSessionActive {
-                    self.handleProbeFailed(reason: "probe watchdog timeout")
                     return
                 }
                 if case .enablingNotifications = self.connectionState {
@@ -7121,15 +7148,17 @@ final class AstraA1BleManager: NSObject, ObservableObject {
 
     private func enqueueProbeCandidate(_ peripheral: CBPeripheral, rssi: NSNumber) {
         let value = rssi.intValue
-        guard value >= minProbeRSSI else { return }
+        let minimum = isManualPairingScan ? PairingProbeStartPolicy.manualMinimumRSSI : minProbeRSSI
+        guard value >= minimum, !isManualPairingScan || value <= 0 else { return }
         guard !probedIDs.contains(peripheral.identifier) else { return }
         guard !discoveredPeripherals.keys.contains(peripheral.identifier) else { return }
-        guard !probeCandidates.contains(where: { $0.peripheral.identifier == peripheral.identifier }) else { return }
-
         let candidate = ProbeCandidate(peripheral: peripheral, rssi: value)
-        // All manual candidates already match the selected current broadcast
-        // name. Verify stronger candidates first instead of the cached L1 prefix.
-        probeCandidates.append(candidate)
+        if let index = probeCandidates.firstIndex(where: { $0.peripheral.identifier == peripheral.identifier }) {
+            guard isManualPairingScan, value > probeCandidates[index].rssi else { return }
+            probeCandidates[index] = candidate
+        } else {
+            probeCandidates.append(candidate)
+        }
         probeCandidates.sort { $0.rssi > $1.rssi }
         print("\(logTag) probe candidate \(peripheral.identifier.uuidString) rssi=\(value), queue=\(probeCandidates.count)")
     }
@@ -7144,6 +7173,9 @@ final class AstraA1BleManager: NSObject, ObservableObject {
         ]) {
             let previous = pairingAdvertisedNames[id]
             pairingAdvertisedNames[id] = advertised
+            if let evidence = recentPairingServices[id], evidence.name != advertised {
+                recentPairingServices.removeValue(forKey: id)
+            }
             if previous != advertised {
                 connectLog("pairing advertised name updated", detail: "id=\(id.uuidString) previous=\(previous ?? "none") current=\(advertised) cached=\(peripheral.name ?? "none") selectedModel=\(pairingModelNameFilter ?? "none")")
             }
@@ -7203,6 +7235,7 @@ final class AstraA1BleManager: NSObject, ObservableObject {
 
         while let candidate = probeCandidates.first {
             probeCandidates.removeFirst()
+            if discoveredPeripherals[candidate.peripheral.identifier] != nil { continue }
             if isManualPairingScan,
                !PairingDeviceNamePolicy.matchesModel(pairingModelNameFilter,
                    deviceName: pairingAdvertisedNames[candidate.peripheral.identifier] ?? "") { continue }
@@ -7220,6 +7253,9 @@ final class AstraA1BleManager: NSObject, ObservableObject {
         print("\(logTag) probe failed: \(reason)")
         if isUserInitiatedPairingConnect { return }
         if let peripheral = connectedPeripheral {
+            if isManualPairingScan {
+                connectLog("pairing probe failed", detail: "target=\(peripheral.identifier) reason=\(reason) queued=\(probeCandidates.count)")
+            }
             centralManager.cancelPeripheralConnection(peripheral)
         }
         resetConnectionHandles()
@@ -7232,6 +7268,7 @@ final class AstraA1BleManager: NSObject, ObservableObject {
                 options: [CBCentralManagerScanOptionAllowDuplicatesKey: isManualPairingScan]
             )
         }
+        if isManualPairingScan { schedulePairingScanTimeout() }
         guard !shouldPauseBackgroundProbe() else { return }
         DispatchQueue.main.async { [weak self] in
             self?.probeNextCandidate()
@@ -8423,12 +8460,26 @@ extension AstraA1BleManager: CBCentralManagerDelegate {
                     if generation != .unknown {
                         if type.matches(generation) {
                             registerNameMatchedPairingDevice(peripheral, advertisementData: advertisementData, rssi: RSSI)
+                        } else {
+                            let id = peripheral.identifier
+                            recentPairingServices.removeValue(forKey: id)
+                            discoveredPeripherals.removeValue(forKey: id)
+                            discoveredPairingDevices.removeAll { $0.id == id }
+                            probeCandidates.removeAll { $0.peripheral.identifier == id }
                         }
                     } else if (advertisementData[CBAdvertisementDataIsConnectable] as? Bool) ?? true {
-                        // Renamed glasses may omit service UUIDs in advertising.
-                        // Reuse the existing service-only probe; do not guess their type.
-                        enqueueProbeCandidate(peripheral, rssi: RSSI)
-                        scheduleProbeStart()
+                        let id = peripheral.identifier
+                        let name = pairingAdvertisedNames[id] ?? ""
+                        if let evidence = recentPairingServices[id],
+                           evidence.permitsListing(name: name, type: type, now: ProcessInfo.processInfo.systemUptime) {
+                            if discoveredPeripherals[id] == nil {
+                                connectLog("pairing candidate reused recent GATT evidence", detail: "id=\(id) generation=\(evidence.generation.rawValue)")
+                            }
+                            registerNameMatchedPairingDevice(peripheral, advertisementData: advertisementData, rssi: RSSI)
+                        } else {
+                            enqueueProbeCandidate(peripheral, rssi: RSSI)
+                            scheduleProbeStart()
+                        }
                     }
                 } else {
                     registerNameMatchedPairingDevice(peripheral, advertisementData: advertisementData, rssi: RSSI)
@@ -8892,6 +8943,15 @@ extension AstraA1BleManager: CBPeripheralDelegate {
                     return
                 }
                 let displayName = name.isEmpty ? L10n.t("未知设备", "Unknown device") : name
+                if !name.isEmpty, actualGeneration != .unknown {
+                    let now = ProcessInfo.processInfo.systemUptime
+                    recentPairingServices = recentPairingServices.filter { now - $0.value.verifiedAt < PairingServiceEvidence.lifetime }
+                    if recentPairingServices.count >= 32,
+                       let oldest = recentPairingServices.min(by: { $0.value.verifiedAt < $1.value.verifiedAt })?.key {
+                        recentPairingServices.removeValue(forKey: oldest)
+                    }
+                    recentPairingServices[peripheral.identifier] = PairingServiceEvidence(name: name, generation: actualGeneration, verifiedAt: now)
+                }
                 addVerifiedPairingDevice(
                     peripheral,
                     displayName: displayName,

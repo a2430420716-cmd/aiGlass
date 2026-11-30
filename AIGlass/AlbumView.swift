@@ -40,6 +40,7 @@ struct AlbumView: View {
     @State private var showImportPartialFailureDialog = false
     @State private var importPartialFailureMessage = ""
     @State private var showDeleteConfirmation = false
+    @State private var showMixedShareOptions = false
     @State private var sharePayload: SharePayload?
     @State private var isRefreshingDeviceFiles = false
 
@@ -183,7 +184,12 @@ struct AlbumView: View {
             Text(L10n.t("此操作将删除 \(selectedItemIDs.count) 项，且无法恢复。", "This will permanently delete \(selectedItemIDs.count) item(s)."))
         }
         .sheet(item: $sharePayload) { payload in
-            SystemShareSheet(urls: payload.urls) {
+            SystemShareSheet(urls: payload.urls) { completed in
+                if let current = sharePayload, current.id != payload.id { return }
+                if completed, isSelectionMode {
+                    selectedItemIDs.subtract(payload.itemIDs)
+                    if selectedItemIDs.isEmpty { exitSelectionMode() }
+                }
                 sharePayload = nil
             }
         }
@@ -562,19 +568,28 @@ struct AlbumView: View {
                 .foregroundStyle(AppTheme.primaryText)
             }
             .buttonStyle(.plain)
-            .contextMenu {
-                if hasMixedShareSelection {
-                    Button(L10n.t("只分享照片", "Share Photos Only")) {
-                        shareSelectedItems(.photos)
-                    }
-                    Button(L10n.t("只分享视频", "Share Videos Only")) {
-                        shareSelectedItems(.videos)
-                    }
+            .confirmationDialog(
+                L10n.t("照片和视频请分开分享", "Share Photos and Videos Separately"),
+                isPresented: $showMixedShareOptions,
+                titleVisibility: .visible
+            ) {
+                let items = selectedShareItems
+                let photos = items.filter { !$0.isVideo }
+                let videos = items.filter(\.isVideo)
+                Button(L10n.t("分享照片（\(photos.count)张）", "Share Photos (\(photos.count))")) {
+                    presentShare(photos)
                 }
+                Button(L10n.t("分享视频（\(videos.count)个）", "Share Videos (\(videos.count))")) {
+                    presentShare(videos)
+                }
+                Button(L10n.t("取消", "Cancel"), role: .cancel) {}
+            } message: {
+                Text(L10n.t(
+                    "微信等应用可能无法同时接收照片和视频，请分两次分享。未分享的项目会保留勾选。",
+                    "WeChat and some other apps may not accept photos and videos together. Share them separately. Items you haven't shared will stay selected."
+                ))
             }
-            .accessibilityHint(hasMixedShareSelection
-                               ? L10n.t("轻点一起分享，长按可只分享照片或视频", "Tap to share together. Touch and hold to share only photos or videos.")
-                               : L10n.t("分享所选内容", "Share selected items"))
+            .accessibilityHint(L10n.t("分享所选内容", "Share selected items"))
         }
         .padding(.horizontal, 40)
         .padding(.top, 12)
@@ -805,40 +820,34 @@ struct AlbumView: View {
         }
     }
 
-    private enum ShareSelectionKind {
-        case all, photos, videos
-    }
-
     private var selectedShareItems: [StoredMediaItem] {
         mediaLibrary.items.filter { selectedItemIDs.contains($0.id) }
     }
 
-    private var hasMixedShareSelection: Bool {
-        let items = selectedShareItems
-        return items.contains(where: { $0.isVideo }) && items.contains(where: { !$0.isVideo })
-    }
-
-    private func shareSelectedItems(_ kind: ShareSelectionKind = .all) {
+    private func shareSelectedItems() {
         guard !selectedItemIDs.isEmpty else {
             importNoticeMessage = L10n.t("至少选择一项", "Select at least one item")
             return
         }
         let items = selectedShareItems
-        let sharedItems: [StoredMediaItem]
-        switch kind {
-        case .all: sharedItems = items
-        case .photos: sharedItems = items.filter { !$0.isVideo }
-        case .videos: sharedItems = items.filter { $0.isVideo }
+        if items.count == selectedItemIDs.count,
+           items.contains(where: \.isVideo), items.contains(where: { !$0.isVideo }) {
+            showMixedShareOptions = true
+            return
         }
-        let urls = sharedItems.map { mediaLibrary.originalURL(for: $0) }
-        guard !urls.isEmpty, items.count == selectedItemIDs.count,
+        presentShare(items)
+    }
+
+    private func presentShare(_ items: [StoredMediaItem]) {
+        let urls = items.map { mediaLibrary.originalURL(for: $0) }
+        guard !urls.isEmpty, selectedShareItems.count == selectedItemIDs.count,
               urls.allSatisfy({ FileManager.default.isReadableFile(atPath: $0.path) }) else {
-            DebugLogStore.logShare("准备失败", detail: "selectedCount=\(selectedItemIDs.count) foundCount=\(items.count) reason=missing_or_unreadable_file")
+            DebugLogStore.logShare("准备失败", detail: "selectedCount=\(selectedItemIDs.count) batchCount=\(items.count) reason=missing_or_unreadable_file")
             importNoticeMessage = L10n.t("部分文件无法读取，请重新选择后再分享。", "Some files could not be read. Select the items again before sharing.")
             return
         }
-        DebugLogStore.logShare("准备系统分享", detail: "photos=\(sharedItems.filter { !$0.isVideo }.count) videos=\(sharedItems.filter { $0.isVideo }.count) selection_preserved=true mixed_media_allowed=true")
-        sharePayload = SharePayload(urls: urls)
+        DebugLogStore.logShare("准备系统分享", detail: "photos=\(items.filter { !$0.isVideo }.count) videos=\(items.filter(\.isVideo).count) shared_batch_deselected_on_completion=true")
+        sharePayload = SharePayload(urls: urls, itemIDs: Set(items.map(\.id)))
     }
 }
 

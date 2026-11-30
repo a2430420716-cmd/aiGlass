@@ -238,6 +238,45 @@ import Foundation
         check(pendingRename.queued.isEmpty && !pendingRename.probedIDs.contains(device0344.identifier),
               "A renamed candidate is removed from the pending probes and stale verified IDs")
 
+        let recent = PairingNameScanProbe()
+        let astra = CBPeripheral(identifier: UUID(), name: "Astra A1 0313")
+        let weak = CBPeripheral(identifier: UUID(), name: "Astra A1 0076")
+        recent.pairingModelNameFilter = "Astra A1"
+        recent.pairingDeviceTypeFilter = .secondGeneration
+        let now = ProcessInfo.processInfo.systemUptime
+        recent.recentPairingServices[astra.identifier] = PairingServiceEvidence(
+            name: "Astra A1 0313", generation: .gen2, verifiedAt: now - 1
+        )
+        recent.discover(astra, advertisementData: [:], rssi: -61)
+        check(recent.discoveredPairingDevices.isEmpty, "Cached GATT requires a fresh matching broadcast name")
+        recent.discover(astra, advertisementData: [CBAdvertisementDataLocalNameKey: "Astra A1 0313"], rssi: -61)
+        check(recent.discoveredPairingDevices.map(\.id) == [astra.identifier] && recent.queued.isEmpty,
+              "Fresh current name and recent GATT list the same device without another probe")
+        recent.discover(weak, advertisementData: [CBAdvertisementDataLocalNameKey: "Astra A1 0076"], rssi: -93)
+        check(recent.queued == [weak.identifier], "The observed weak Astra broadcast can enter the foreground verification queue")
+        recent.discover(astra, advertisementData: [CBAdvertisementDataLocalNameKey: "Astra A1 0313",
+                         "generation": DeviceGeneration.gen1G5K61], rssi: -61)
+        check(recent.discoveredPairingDevices.isEmpty && recent.recentPairingServices[astra.identifier] == nil,
+              "A conflicting advertised generation revokes cached evidence and the visible row")
+        let expired = PairingServiceEvidence(name: "Astra A1 0313", generation: .gen2, verifiedAt: now - 45)
+        check(!expired.permitsListing(name: "Astra A1 0313", type: .secondGeneration, now: now),
+              "An expired GATT observation requires fresh verification")
+        let valid = PairingServiceEvidence(name: "Astra A1 0313", generation: .gen2, verifiedAt: now - 1)
+        check(!valid.permitsListing(name: "Astra A1 9999", type: .secondGeneration, now: now)
+              && !valid.permitsListing(name: "Astra A1 0313", type: .firstGeneration, now: now),
+              "Cached evidence cannot follow a rename or satisfy the wrong device type")
+
+        let queue = PairingNameScanProbe()
+        queue.enqueueProbeCandidate(weak, rssi: -93)
+        queue.enqueueProbeCandidate(astra, rssi: -75)
+        check(queue.queued == [astra.identifier, weak.identifier], "Weaker candidates do not delay stronger candidates already waiting")
+        queue.enqueueProbeCandidate(weak, rssi: -60)
+        check(queue.queued == [weak.identifier, astra.identifier], "A stronger repeat updates priority without adding a duplicate")
+        queue.isManualPairingScan = false
+        queue.probeCandidates.removeAll()
+        queue.enqueueProbeCandidate(weak, rssi: -93)
+        check(queue.queued.isEmpty, "Ordinary background probes keep their RSSI limit")
+
         let currentOnly = PairingNameScanProbe()
         currentOnly.discover(device0344, advertisementData: ["generation": DeviceGeneration.gen1G5K61,
                              CBAdvertisementDataLocalNameKey: "L2 0344"], rssi: -30)
