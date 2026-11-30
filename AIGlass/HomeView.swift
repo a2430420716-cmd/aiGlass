@@ -598,7 +598,12 @@ struct HomeView: View {
     }
 
     private func requireConnectedDevice() -> Bool {
-        guard ble.isDeviceAvailable else {
+        let cards = homeDeviceCards
+        let visibleDevice = cards.indices.contains(selectedDeviceIndex) ? cards[selectedDeviceIndex] : nil
+        let matchesVisibleDevice = visibleDevice.map {
+            $0.isFindDevice || ble.matchesCurrentDevice(serialNumber: $0.serialNumber, hardwareSN: $0.hardwareSN)
+        } ?? true
+        guard ble.isDeviceAvailable, matchesVisibleDevice else {
             showMediaActionToast(L10n.t("设备未连接", "Device not connected"))
             return false
         }
@@ -756,26 +761,33 @@ struct HomeView: View {
         }
     }
 
-    /// A user tap retries the exact bound card even without classic audio connectivity.
-    private func reconnectBoundDevice(_ card: DeviceCardData) {
-        guard canManageHomeConnection, reconnectingDeviceID == nil,
+    /// Both a settled swipe and a tap retry the exact bound device.
+    private func reconnectBoundDevice(_ card: DeviceCardData, reason: String) {
+        guard canManageHomeConnection, scenePhase == .active, reconnectingDeviceID != card.id,
               !card.isFindDevice,
               let serial = card.serialNumber,
               let id = UUID(uuidString: serial.trimmingCharacters(in: .whitespacesAndNewlines)) else { return }
-        if ble.savedPeripheralUUIDString?.caseInsensitiveCompare(id.uuidString) != .orderedSame,
-           isHomeDeviceSwitchBusy {
-            mediaActionAlertMessage = L10n.t("眼镜正在执行任务，请结束后再切换设备", "The glasses are busy. Finish the current task before switching devices.")
+        let switchingDevice = ble.savedPeripheralUUIDString?.caseInsensitiveCompare(id.uuidString) != .orderedSame
+        if switchingDevice, isHomeDeviceSwitchBusy {
+            showMediaActionToast(L10n.t("眼镜正在执行任务，请结束后再切换设备", "The glasses are busy. Finish the current task before switching devices."))
             return
         }
-        authSession.selectedHomeDeviceKey = serial
-        reconnectFailure = nil
         let started = ble.retryBoundHomeDevice(
-            peripheralID: id, reason: "home-card-tap", allowAuthorizationRequest: true
+            peripheralID: id, reason: reason, allowAuthorizationRequest: reason == "home-card-tap"
         )
         if case .bluetoothUnavailable(let message) = ble.connectionState {
             mediaActionAlertMessage = message
         }
-        if started, ble.isConnectionInProgress || ble.connectionState == .scanning {
+        guard started else {
+            if switchingDevice, ble.isReady, ble.deviceRuntimeStatus != .standby, ble.deviceRuntimeStatus != .unknown {
+                showMediaActionToast(ble.deviceRuntimeStatus.busyMessage)
+            }
+            return
+        }
+        authSession.selectedHomeDeviceKey = serial
+        reconnectFailure = nil
+        reconnectingDeviceID = nil
+        if ble.isConnectionInProgress || ble.connectionState == .scanning {
             reconnectingDeviceID = card.id
             scheduleReconnectTimeout(for: card.id)
         }
@@ -783,14 +795,9 @@ struct HomeView: View {
 
     private func retrySelectedHomeDevice(reason: String) {
         let cards = homeDeviceCards
-        guard cards.indices.contains(selectedDeviceIndex),
-              !cards[selectedDeviceIndex].isFindDevice,
-              let serial = cards[selectedDeviceIndex].serialNumber,
-              let id = UUID(uuidString: serial.trimmingCharacters(in: .whitespacesAndNewlines)) else { return }
-        if ble.savedPeripheralUUIDString?.caseInsensitiveCompare(id.uuidString) != .orderedSame,
-           isHomeDeviceSwitchBusy { return }
-        authSession.selectedHomeDeviceKey = serial
-        _ = ble.retryBoundHomeDevice(peripheralID: id, reason: reason)
+        let index = selectedDeviceIndex
+        guard cards.indices.contains(index) else { return }
+        reconnectBoundDevice(cards[index], reason: reason)
     }
 
     /// 兜底超时：BLE 侧扫描/连接超时通常先到，这里防止状态卡住转圈不停。
@@ -1088,6 +1095,8 @@ private struct DeviceCarouselSection: View {
     let cards: [DeviceCardData]
     @Binding var selectedDeviceIndex: Int
     @State private var scrollSelection = HomeCarouselSelection()
+    @GestureState private var dragInProgress = false
+    @State private var scrollInProgress = false
     @Binding var showsTabBar: Bool
     @Binding var reconnectingDeviceID: String?
     @Binding var reconnectFailure: DeviceReconnectFailure?
@@ -1095,7 +1104,14 @@ private struct DeviceCarouselSection: View {
     let onFindDeviceTap: () -> Void
     let onOpenSettings: (DeviceCardData) -> Void
     let onEditName: (DeviceCardData) -> Void
-    let onReconnectDevice: (DeviceCardData) -> Void
+    let onReconnectDevice: (DeviceCardData, String) -> Void
+
+    private var pendingSwipeCard: DeviceCardData? {
+        guard !scrollInProgress, !dragInProgress,
+              let index = scrollSelection.pendingSelection(cardOrder: cards.map(\.id)),
+              index == selectedDeviceIndex, cards.indices.contains(index) else { return nil }
+        return cards[index]
+    }
 
     /// 扫描阶段为「正在搜索设备」，进入 GATT 流程后为「正在连接」。
     private func reconnectPhase(for device: DeviceCardData) -> DeviceReconnectPhase {
@@ -1220,7 +1236,7 @@ private struct DeviceCarouselSection: View {
                             onFindDeviceTap: onFindDeviceTap,
                             onOpenSettings: { onOpenSettings(device) },
                             onEditName: { onEditName(device) },
-                            onReconnectTap: { onReconnectDevice(device) }
+                            onReconnectTap: { onReconnectDevice(device, "home-card-tap") }
                         )
                         .frame(
                             width: HomeLayout.deviceCardWidth,
@@ -1233,7 +1249,11 @@ private struct DeviceCarouselSection: View {
                 .padding(.horizontal, HomeLayout.horizontalMargin)
             }
             .compatibleScrollTargetBehaviorViewAligned()
-            .simultaneousGesture(DragGesture().onChanged { _ in
+            .compatibleScrollActivity { scrollInProgress = $0 }
+            .simultaneousGesture(DragGesture().updating($dragInProgress) { _, active, _ in
+                active = true
+            }.onChanged { value in
+                guard abs(value.translation.width) > abs(value.translation.height) else { return }
                 scrollSelection.beginUserScroll()
             }.onEnded { value in
                 if #available(iOS 17.0, *) { return }
@@ -1265,13 +1285,25 @@ private struct DeviceCarouselSection: View {
             .onChangeCompat(of: selectedDeviceIndex) { index in
                 if scrollSelection.index != index {
                     scrollSelection.synchronize(to: index, cardOrder: cards.map(\.id))
+                    proxy.scrollTo(index, anchor: .center)
                 }
-                proxy.scrollTo(index, anchor: .center)
             }
             .onChangeCompat(of: cards.map(\.id)) { _ in
                 scrollSelection.synchronize(to: selectedDeviceIndex, cardOrder: cards.map(\.id))
                 proxy.scrollTo(selectedDeviceIndex, anchor: .center)
             }
+        }
+        .task(id: pendingSwipeCard?.id) {
+            guard let card = pendingSwipeCard else { return }
+            // iOS 17 has scroll position callbacks but no scroll phase. Wait
+            // briefly for its last snap update before committing the target.
+            do { try await Task.sleep(nanoseconds: 350_000_000) } catch { return }
+            guard !Task.isCancelled, pendingSwipeCard?.id == card.id else { return }
+            scrollSelection.finishUserScroll()
+            guard !card.isFindDevice, let serial = card.serialNumber,
+                  ble.savedPeripheralUUIDString?.caseInsensitiveCompare(serial) != .orderedSame,
+                  !matchesLiveBLEDevice(card) else { return }
+            onReconnectDevice(card, "home-card-swipe")
         }
     }
 

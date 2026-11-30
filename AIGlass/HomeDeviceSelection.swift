@@ -1,7 +1,7 @@
 import Foundation
 
-/// Returning home follows a live bound connection. Swiping only browses cards;
-/// connecting to another device requires an explicit card tap, as on Android.
+/// Returning home follows the live bound connection. The visible page keeps
+/// its identity while a user-selected connection is being established.
 enum HomeDeviceSelection {
     /// Keep the page being browsed separate from the BLE connection target.
     /// The trailing add-device page is a real destination, including after refreshes.
@@ -45,11 +45,13 @@ struct HomeCarouselSelection {
     private(set) var index: Int?
     private var acceptsUserUpdates = false
     private var cardOrder: [String] = []
+    private var pendingUserIndex: Int?
 
     mutating func synchronize(to index: Int, cardOrder: [String]) {
         self.index = index
         self.cardOrder = cardOrder
         acceptsUserUpdates = false
+        pendingUserIndex = nil
     }
 
     mutating func beginUserScroll() { acceptsUserUpdates = true }
@@ -59,6 +61,17 @@ struct HomeCarouselSelection {
         guard acceptsUserUpdates, self.cardOrder == cardOrder,
               let index, cardOrder.indices.contains(index) else { return nil }
         self.index = index
+        pendingUserIndex = index
         return index
+    }
+
+    func pendingSelection(cardOrder: [String]) -> Int? {
+        guard self.cardOrder == cardOrder else { return nil }
+        return pendingUserIndex
+    }
+
+    mutating func finishUserScroll() {
+        acceptsUserUpdates = false
+        pendingUserIndex = nil
     }
 }

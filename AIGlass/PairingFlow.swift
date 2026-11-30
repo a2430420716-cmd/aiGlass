@@ -542,21 +542,30 @@ final class PairingCoordinator: ObservableObject {
                 isCurrentDevice = astraA1BleManager.matchesCurrentDevice(serialNumber: targetSerial, hardwareSN: targetSN)
                 let targetConnected = isCurrentDevice && astraA1BleManager.isDeviceAvailable
                 liveSN = isCurrentDevice ? astraA1BleManager.deviceSN?.trimmingCharacters(in: .whitespacesAndNewlines) : nil
-                guard recovery.resetConfirmed || recovery.forceAllowed || force || targetConnected else {
+                guard recovery.resetConfirmed || recovery.factoryResetNotRequired == true
+                        || recovery.forceAllowed || force || targetConnected else {
                     throw APIError.server(message: L10n.t("请先连接需要解绑的眼镜", "Connect the glasses you want to unpair first"), code: -1)
                 }
-                if targetConnected, !recovery.resetConfirmed, !recovery.forceAllowed {
+                if targetConnected, !recovery.resetConfirmed, !recovery.forceAllowed,
+                   recovery.factoryResetNotRequired != true {
                     guard astraA1BleManager.deviceGeneration != .unknown else {
                         throw APIError.server(message: L10n.t("正在识别设备，请稍后重试解绑", "Identifying the glasses. Try unpairing again shortly"), code: -1)
                     }
-                    isWaitingForUnpairFactoryReset = true
-                    do { try await astraA1BleManager.resetDeviceBeforeUnpair() }
-                    catch { isWaitingForUnpairFactoryReset = false; throw error }
-                    isWaitingForUnpairFactoryReset = false
-                    recovery.resetConfirmed = true
-                    // Preserve the original account's reset acknowledgement even
-                    // if sign-in changes before cloud unbinding can finish.
-                    DeviceUnpairRecoveryStore.save(recovery)
+                    if astraA1BleManager.deviceGeneration == .gen1G5K61 {
+                        // Android skips unsupported factory reset on Gen1. Do not
+                        // wait for 0x08 or pretend its media data has been erased.
+                        recovery.factoryResetNotRequired = true
+                        DebugLogStore.logConnect("unbind: skip unsupported Gen1 factory reset", detail: "target=\(targetSerial) generation=gen1G5K61 resetCommandSent=false resetConfirmed=false next=server_unbind")
+                    } else {
+                        isWaitingForUnpairFactoryReset = true
+                        do { try await astraA1BleManager.resetDeviceBeforeUnpair() }
+                        catch { isWaitingForUnpairFactoryReset = false; throw error }
+                        isWaitingForUnpairFactoryReset = false
+                        recovery.resetConfirmed = true
+                        // Preserve the original account's reset acknowledgement even
+                        // if sign-in changes before cloud unbinding can finish.
+                        DeviceUnpairRecoveryStore.save(recovery)
+                    }
                 }
                 try Task.checkCancellation()
                 guard authSession.isLoggedIn, authSession.token == accountToken,
@@ -565,7 +574,7 @@ final class PairingCoordinator: ObservableObject {
                 if let id = UUID(uuidString: targetSerial) {
                     astraA1BleManager.suspendConnectionForPendingUnpair(peripheralID: id)
                 }
-                DebugLogStore.logConnect("unbind: submitting server request", detail: "target=\(targetSerial) forced=\(force) resetPreviouslyConfirmed=\(recovery.resetConfirmed) automaticPOSTRetry=false")
+                DebugLogStore.logConnect("unbind: submitting server request", detail: "target=\(targetSerial) forced=\(force) resetPreviouslyConfirmed=\(recovery.resetConfirmed) resetNotRequired=\(recovery.factoryResetNotRequired == true) automaticPOSTRetry=false")
                 try await authSession.unbindDevice(serialNumber: targetSerial, sn: targetSN)
             } else {
                 DebugLogStore.logConnect("unbind: absence confirmed by fresh binding snapshot", detail: "target=\(targetSerial) repeatReset=false repeatPOST=false")

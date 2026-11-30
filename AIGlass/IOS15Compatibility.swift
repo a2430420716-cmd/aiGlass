@@ -271,6 +271,15 @@ extension View {
     }
 
     @ViewBuilder
+    func compatibleScrollActivity(_ onChange: @escaping (Bool) -> Void) -> some View {
+        if #available(iOS 18.0, *) {
+            onScrollPhaseChange { _, phase in onChange(phase != .idle) }
+        } else {
+            self
+        }
+    }
+
+    @ViewBuilder
     func compatibleScrollContentBackgroundHidden() -> some View {
         if #available(iOS 16.0, *) {
             scrollContentBackground(.hidden)
