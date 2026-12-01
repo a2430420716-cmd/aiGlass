@@ -73,20 +73,36 @@ enum UnpairCoordinatorTests {
 
         let (reject, authReject, bleReject, rejectTarget) = fixture(.gen2)
         bleReject.resetError = UnpairProbeError.resetFailed
-        do { try await reject.unpairDevice(serialNumber: rejectTarget, sn: "fixture-SN") } catch {}
+        do {
+            try await reject.unpairDevice(serialNumber: rejectTarget, sn: "fixture-SN", fromFactoryReset: true)
+            preconditionFailure("The factory reset entry must report a device reset failure")
+        } catch {}
         check(bleReject.resetCount == 1 && authReject.submitted.isEmpty,
               "Gen2 reset failure must not submit account unbinding")
         check(!reject.isWaitingForUnpairFactoryReset && pending(rejectTarget) == nil, "Gen2 failure clears the progress overlay")
 
         let (gen2Retry, auth2Retry, ble2Retry, target2Retry) = fixture(.gen2)
         auth2Retry.unbindError = UnpairProbeError.network
-        do { try await gen2Retry.unpairDevice(serialNumber: target2Retry, sn: "fixture-SN") } catch {}
+        do {
+            try await gen2Retry.unpairDevice(serialNumber: target2Retry, sn: "fixture-SN", fromFactoryReset: true)
+            preconditionFailure("Unbind failure after factory reset must remain visible")
+        } catch {}
+        check(ble2Retry.resetCount == 1 && auth2Retry.submitted.count == 1,
+              "The factory reset entry automatically submits account unbinding after the reset")
         check(pending(target2Retry)?.resetConfirmed == true && pending(target2Retry)?.factoryResetNotRequired != true,
               "Gen2 keeps its real reset acknowledgement separate from Gen1 exemption")
         auth2Retry.unbindError = nil
         try await gen2Retry.unpairDevice(serialNumber: target2Retry, sn: "fixture-SN")
         check(ble2Retry.resetCount == 1 && auth2Retry.submitted.count == 2,
               "Gen2 cloud retry still skips its previously acknowledged reset")
+
+        let (resetGen1, authResetGen1, bleResetGen1, resetGen1Target) = fixture(.gen1G5K61)
+        do {
+            try await resetGen1.unpairDevice(serialNumber: resetGen1Target, sn: "fixture-SN", fromFactoryReset: true)
+            preconditionFailure("The factory reset entry must reject a Gen1 connection")
+        } catch {}
+        check(bleResetGen1.resetCount == 0 && authResetGen1.submitted.isEmpty,
+              "The factory reset entry cannot fall back to account-only unbinding")
 
         let (unknown, authUnknown, bleUnknown, unknownTarget) = fixture(.unknown)
         do { try await unknown.unpairDevice(serialNumber: unknownTarget, sn: "fixture-SN") } catch {}

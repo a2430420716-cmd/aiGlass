@@ -500,7 +500,7 @@ final class PairingCoordinator: ObservableObject {
         return DeviceUnpairRecoveryStore.pending(accountID: accountID, serialNumber: serialNumber, backendOrigin: BackendRouting.rootURL.absoluteString)
     }
 
-    func unpairDevice(serialNumber: String, sn: String, force: Bool = false) async throws {
+    func unpairDevice(serialNumber: String, sn: String, force: Bool = false, fromFactoryReset: Bool = false) async throws {
         guard let authSession, authSession.isLoggedIn, let accountToken = authSession.token,
               !accountToken.isEmpty, let accountID = authSession.userInfo?.id else {
             throw APIError.server(message: L10n.t("用户信息尚未就绪，请稍后重试解绑", "Account information is not ready. Try unpairing again shortly."), code: -1)
@@ -542,12 +542,17 @@ final class PairingCoordinator: ObservableObject {
                 isCurrentDevice = astraA1BleManager.matchesCurrentDevice(serialNumber: targetSerial, hardwareSN: targetSN)
                 let targetConnected = isCurrentDevice && astraA1BleManager.isDeviceAvailable
                 liveSN = isCurrentDevice ? astraA1BleManager.deviceSN?.trimmingCharacters(in: .whitespacesAndNewlines) : nil
+                if fromFactoryReset, !recovery.resetConfirmed {
+                    guard targetConnected, astraA1BleManager.deviceGeneration == .gen2 else {
+                        throw APIError.server(message: L10n.t("请先连接需要恢复出厂设置的二代眼镜", "Connect the second-generation glasses you want to reset first"), code: -1)
+                    }
+                }
                 guard recovery.resetConfirmed || recovery.factoryResetNotRequired == true
                         || recovery.forceAllowed || force || targetConnected else {
                     throw APIError.server(message: L10n.t("请先连接需要解绑的眼镜", "Connect the glasses you want to unpair first"), code: -1)
                 }
-                if targetConnected, !recovery.resetConfirmed, !recovery.forceAllowed,
-                   recovery.factoryResetNotRequired != true {
+                if targetConnected, !recovery.resetConfirmed,
+                   fromFactoryReset || (!recovery.forceAllowed && recovery.factoryResetNotRequired != true) {
                     guard astraA1BleManager.deviceGeneration != .unknown else {
                         throw APIError.server(message: L10n.t("正在识别设备，请稍后重试解绑", "Identifying the glasses. Try unpairing again shortly"), code: -1)
                     }
