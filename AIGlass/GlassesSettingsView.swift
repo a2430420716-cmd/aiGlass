@@ -28,11 +28,11 @@ struct GlassesSettingsView: View {
     @State private var showAIVisionOptions = false
     @State private var showListeningDurationOptions = false
     @State private var showFactoryResetConfirmation = false
-    @State private var showFactoryResetGuide = false
     @State private var showUnpairConfirmation = false
     @State private var showForceUnpairConfirmation = false
     @State private var showResumeUnpairConfirmation = false
     @State private var isUnpairing = false
+    @State private var isResettingFromSettings = false
     @State private var unpairErrorMessage: String?
     @State private var showUnpairSuccess = false
     @State private var navigateToNewbieGuide = false
@@ -181,7 +181,7 @@ struct GlassesSettingsView: View {
         .background(AppTheme.background.ignoresSafeArea())
         .overlay {
             if pairingCoordinator.isWaitingForUnpairFactoryReset {
-                UnpairFactoryResetProgressView()
+                UnpairFactoryResetProgressView(showsSteps: !isResettingFromSettings)
             } else if showAIVisionOptions {
                 AiVisionModeDialog(
                     selectedLevel: AiVisionSettings.level,
@@ -389,20 +389,12 @@ struct GlassesSettingsView: View {
         .alert(L10n.t("恢复出厂设置", "Factory reset"), isPresented: $showFactoryResetConfirmation) {
             Button(L10n.t("取消", "Cancel"), role: .cancel) {}
             Button(L10n.t("确认恢复", "Confirm reset"), role: .destructive) {
-                sendFactoryResetCommand()
+                performUnpair(force: false, fromFactoryReset: true)
             }
         } message: {
             Text(L10n.t(
-                "该操作将清除眼镜中未导入的照片、视频及音频数据，建议先将媒体文件导入至手机进行备份。是否确认继续恢复出厂设置？",
-                "This will erase photos, videos, and audio files that have not been imported from the glasses. We recommend importing media to your phone first. Continue with factory reset?"
-            ))
-        }
-        .alert(L10n.t("恢复出厂设置", "Factory reset"), isPresented: $showFactoryResetGuide) {
-            Button(L10n.t("知道了", "Got it"), role: .cancel) {}
-        } message: {
-            Text(L10n.t(
-                "第一步：连续短按3次电源键，内侧绿色指示灯连续闪烁\n\n第二步：再连续短按3次拍摄按钮，内侧白色指示灯连续闪烁\n\n完成后蓝色指示灯闪烁，进入配对状态",
-                "Step 1: Quickly press the power button 3 times until the inner green indicator flashes.\n\nStep 2: Quickly press the capture button 3 times until the inner white indicator flashes.\n\nWhen complete, the blue indicator flashes and the glasses enter pairing mode."
+                "该操作将清除眼镜中未导入的照片、视频及音频数据，并解除账号绑定。建议先将媒体文件导入至手机进行备份。是否确认继续恢复出厂设置？",
+                "This will erase photos, videos, and audio files that have not been imported from the glasses and unpair the glasses from your account. We recommend importing media to your phone first. Continue with factory reset?"
             ))
         }
         .alert(unpairConfirmationTitle, isPresented: $showUnpairConfirmation) {
@@ -822,6 +814,7 @@ struct GlassesSettingsView: View {
     }
 
     private func prepareFactoryReset() {
+        guard !isUnpairing else { return }
         let ble = pairingCoordinator.astraA1BleManager
         guard isGlassesConnected else {
             guideAlertMessage = L10n.t("请先连接眼镜", "Please connect your glasses first")
@@ -832,18 +825,6 @@ struct GlassesSettingsView: View {
             return
         }
         showFactoryResetConfirmation = true
-    }
-
-    private func sendFactoryResetCommand() {
-        guard isGlassesConnected else {
-            guideAlertMessage = L10n.t("请先连接已绑定的眼镜", "Please connect your bound glasses first")
-            return
-        }
-        guard pairingCoordinator.astraA1BleManager.factoryResetDevice() else {
-            guideAlertMessage = L10n.t("恢复出厂设置失败", "Factory reset failed")
-            return
-        }
-        showFactoryResetGuide = true
     }
 
     private func updateVoiceWakeUp(_ enabled: Bool) {
@@ -1179,7 +1160,7 @@ struct GlassesSettingsView: View {
         }
     }
 
-    private func performUnpair(force: Bool) {
+    private func performUnpair(force: Bool, fromFactoryReset: Bool = false) {
         guard !isUnpairing else { return }
         guard let serialNumber = targetSerialNumber else {
             unpairErrorMessage = L10n.t("未找到已绑定设备", "No bound device found")
@@ -1204,14 +1185,19 @@ struct GlassesSettingsView: View {
         }
 
         isUnpairing = true
+        isResettingFromSettings = fromFactoryReset
         DebugLogStore.logConnect("unbind: settings confirmed", detail: "target=\(serialNumber) forced=\(force) hasHardwareSN=\(!sn.isEmpty) localTargetAvailable=\(isGlassesConnected)")
         Task {
-            do {
-                try await pairingCoordinator.unpairDevice(serialNumber: serialNumber, sn: sn, force: force)
+            defer {
                 isUnpairing = false
+                isResettingFromSettings = false
+            }
+            do {
+                try await pairingCoordinator.unpairDevice(
+                    serialNumber: serialNumber, sn: sn, force: force, fromFactoryReset: fromFactoryReset
+                )
                 showUnpairSuccess = true
             } catch {
-                isUnpairing = false
                 DebugLogStore.logConnect("unbind: settings failed", detail: "target=\(serialNumber) forced=\(force) error=\(error.localizedDescription)")
                 unpairErrorMessage = error.localizedDescription
             }
