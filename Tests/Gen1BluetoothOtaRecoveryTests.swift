@@ -33,6 +33,16 @@ enum Gen1BluetoothOtaRecoveryTests {
         loaderRecord.otaMAC = "cc731542f757"
         loaderRecord.otaPeripheralID = UUID()
         loaderRecord.firmwareSHA256 = String(repeating: "a", count: 64)
+        var newerRecord = Gen1BluetoothOtaRecoveryStore.Record(
+            targetID: targetA, version: "03.26.01.20", downloadURL: "https://example.com/a20.bin", content: ""
+        )
+        newerRecord.accountID = loaderRecord.accountID
+        newerRecord.firmwareSHA256 = loaderRecord.firmwareSHA256
+        precondition(loaderRecord.matchesSubmittedImage(loaderRecord))
+        precondition(!loaderRecord.matchesSubmittedImage(newerRecord))
+        var replacedImage = loaderRecord
+        replacedImage.firmwareSHA256 = String(repeating: "b", count: 64)
+        precondition(!loaderRecord.matchesSubmittedImage(replacedImage))
         store.markImageSubmitted(loaderRecord)
         precondition(reopened.record(for: targetA) == loaderRecord)
         precondition(loaderRecord.permitsLoaderRecovery(savedID: targetA, accountID: "account-a"))

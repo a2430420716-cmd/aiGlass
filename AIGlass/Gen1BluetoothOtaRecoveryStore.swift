@@ -13,6 +13,14 @@ struct Gen1BluetoothOtaRecoveryStore {
         var otaMAC: String? = nil
         var firmwareSHA256: String? = nil
 
+        func matchesSubmittedImage(_ requested: Record) -> Bool {
+            guard targetID == requested.targetID,
+                  accountID == nil || accountID == requested.accountID,
+                  Gen1FirmwareUpdateProtocol.versionsMatch(requested.version, target: version) else { return false }
+            if let firmwareSHA256 { return firmwareSHA256 == requested.firmwareSHA256 }
+            return downloadURL == requested.downloadURL
+        }
+
         func permitsLoaderRecovery(savedID: UUID?, accountID: String?) -> Bool {
             targetID == savedID && self.accountID?.isEmpty == false && self.accountID == accountID
                 && firmwareSHA256?.count == 64
