@@ -12,7 +12,8 @@ final class SimultaneousTranslationController: ObservableObject {
     @Published var socketStatus = L10n.t("正在连接翻译服务...", "Connecting translation service...")
     @Published var isRecording = false
     @Published private(set) var isConnecting = false
-    var hasActiveRecordingRequest: Bool { isRecording || isConnecting }
+    @Published private(set) var isFinishingTranslation = false
+    var hasActiveRecordingRequest: Bool { isRecording || isConnecting || isFinishingTranslation }
     @Published var hasRecorded = false
     @Published private(set) var glassesSoundEnabled = SimultaneousTranslationRecordStore.glassesSoundEnabled
     @Published var alertMessage: String?
@@ -30,6 +31,7 @@ final class SimultaneousTranslationController: ObservableObject {
     private var pendingStartRecord = false
     private var recordSaved = false
     private var recordStartedAt: Date?
+    private var recordStoppedAt: Date?
     private var autoStopTask: Task<Void, Never>?
 
     private var sourceSegments: [String] = []
@@ -52,6 +54,7 @@ final class SimultaneousTranslationController: ObservableObject {
 
     func stop() {
         isActive = false
+        isFinishingTranslation = false
         permissionGeneration += 1
         autoStopTask?.cancel()
         if hasActiveRecordingRequest {
@@ -105,9 +108,6 @@ final class SimultaneousTranslationController: ObservableObject {
     /// 退出前先停录并尝试保存，再 dismiss。
     func prepareExitThen(_ dismiss: @escaping () -> Void) {
         confirmExitWhileRecording = false
-        if isRecording {
-            stopRealtimeTranslation()
-        }
         stop()
         dismiss()
     }
@@ -117,6 +117,7 @@ final class SimultaneousTranslationController: ObservableObject {
     }
 
     func toggleRecording() {
+        guard !isFinishingTranslation else { return }
         if hasActiveRecordingRequest {
             stopRealtimeTranslation()
         } else {
@@ -163,6 +164,7 @@ final class SimultaneousTranslationController: ObservableObject {
             hasRecorded = false
             recordSaved = false
             recordStartedAt = nil
+            recordStoppedAt = nil
             sourceText = ""
             targetText = ""
             sourceSegments.removeAll()
@@ -194,15 +196,19 @@ final class SimultaneousTranslationController: ObservableObject {
 
     private func stopRealtimeTranslation() {
         let capturedAudio = isRecording
-        translationManager?.markLocalRecordingStopped(reason: "simultaneous manual stop")
-        translationManager?.finish()
+        let waitForSpeech = isActive && capturedAudio && glassesSoundEnabled
+            && translationManager?.isReadyForRecording == true
+        isFinishingTranslation = waitForSpeech
         // 服务端结束当前 turn 后会关闭连接；下一次录音必须重新建连。
         socketReady = false
         stopRecordingOnly()
         isRecording = false
         hasRecorded = capturedAudio
+        socketStatus = waitForSpeech
+            ? L10n.t("正在等待最后一句译文语音…", "Waiting for the last translated audio…")
+            : L10n.t("录音已结束", "Recording ended")
+        translationManager?.finish(waitForTranslation: waitForSpeech, waitForPlayback: waitForSpeech)
         maybeSaveCurrentRecord()
-        socketStatus = L10n.t("录音已结束", "Recording ended")
     }
 
     private func beginAudioRecord() {
@@ -250,6 +256,7 @@ final class SimultaneousTranslationController: ObservableObject {
     private func stopRecordingOnly() {
         autoStopTask?.cancel()
         autoStopTask = nil
+        if isRecording, recordStoppedAt == nil { recordStoppedAt = Date() }
         if isRecording || pendingStartRecord || waitingSocketReady {
             translationManager?.markLocalRecordingStopped(reason: "simultaneous stopRecordingOnly")
         }
@@ -310,7 +317,7 @@ final class SimultaneousTranslationController: ObservableObject {
         let target = targetText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !source.isEmpty, !target.isEmpty else { return }
         recordSaved = true
-        let duration = Int64(((recordStartedAt.map { Date().timeIntervalSince($0) } ?? 0) * 1000).rounded())
+        let duration = Int64(((recordStartedAt.map { (recordStoppedAt ?? Date()).timeIntervalSince($0) } ?? 0) * 1000).rounded())
         SimultaneousTranslationRecordStore.save(
             sourceLanguage: sourceLanguage,
             targetLanguage: targetLanguage,
@@ -535,8 +542,18 @@ extension SimultaneousTranslationController: RealtimeTranslationManager.Callback
         maybeSaveCurrentRecord()
     }
 
+    func onFinished(waitTimedOut: Bool) {
+        guard isActive, isFinishingTranslation else { return }
+        isFinishingTranslation = false
+        socketStatus = waitTimedOut
+            ? L10n.t("等待译文语音超时", "Translation audio timed out")
+            : L10n.t("录音已结束", "Recording ended")
+        maybeSaveCurrentRecord()
+    }
+
     func onError(_ message: String) {
         guard isActive else { return }
+        onFinished(waitTimedOut: true)
         waitingSocketReady = false
         pendingStartRecord = false
         socketReady = false
@@ -555,7 +572,8 @@ extension SimultaneousTranslationController: RealtimeTranslationManager.Callback
 
     func onClosed() {
         socketReady = false
-        if !isRecording, alertMessage == nil {
+        onFinished(waitTimedOut: true)
+        if !isRecording, !hasRecorded, alertMessage == nil {
             socketStatus = L10n.t("翻译服务已断开", "Translation service disconnected")
         }
     }

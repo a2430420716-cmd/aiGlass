@@ -300,7 +300,7 @@ final class RealtimeTranslationManager: NSObject {
         playPCM(data, route: .default)
     }
 
-    func finish(waitForTranslation: Bool = false) {
+    func finish(waitForTranslation: Bool = false, waitForPlayback: Bool = false) {
         logFlow("finish", "\(gateDetail) \(audioSummary)")
         // A stopped pending start must not open a socket or microphone later.
         if isConnecting {
@@ -312,7 +312,10 @@ final class RealtimeTranslationManager: NSObject {
         turnBusyRecoveryTask?.cancel()
         turnBusyRecoveryTask = nil
         markInputClosing(reason: "finish")
-        guard opened, let task = webSocketTask else { return }
+        guard opened, let task = webSocketTask else {
+            if waitForTranslation { callback?.onFinished(waitTimedOut: true) }
+            return
+        }
         if waitForTranslation {
             guard finishState.begin(now: ProcessInfo.processInfo.systemUptime) else { return }
             logFlow("finish waiting", "timeoutSeconds=\(TranslationFinishState.timeout) silenceMs=1000 \(audioSummary)")
@@ -334,6 +337,8 @@ final class RealtimeTranslationManager: NSObject {
                         self.pcmQueuedBytes += silence.count
                         self.drainSendQueue(task: task)
                     case .stop(let timedOut):
+                        if waitForPlayback, !timedOut,
+                           self.inputState.hasScheduledPlayback || !self.waitingGlassesAudio.chunks.isEmpty { break }
                         self.sendStop(waitTimedOut: timedOut)
                         return
                     }

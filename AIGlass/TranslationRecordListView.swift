@@ -52,7 +52,7 @@ struct TranslationRecordListView: View {
         .compatibleNavigationDestination(item: $detailRecord) { record in
             TranslationRecordDetailView(record: record)
         }
-        .sheet(item: $sharePayload) { payload in
+        .sheet(item: $sharePayload, onDismiss: exitSelectionMode) { payload in
             SystemTextShareSheet(text: payload.text)
         }
         .alert(L10n.t("提示", "Notice"), isPresented: Binding(
@@ -210,7 +210,6 @@ struct TranslationRecordListView: View {
             return
         }
         sharePayload = TextSharePayload(text: text)
-        exitSelectionMode()
     }
 
     private func enterSelectionMode() {

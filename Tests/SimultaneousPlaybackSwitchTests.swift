@@ -14,6 +14,8 @@ import Foundation
     var phoneReplays: [Data] = []
     var glassesReplays: [Data] = []
     var finishRequests: [Bool] = []
+    var playbackWaitRequests: [Bool] = []
+    var isReadyForRecording = true
     var recordingStops = 0
     var onFinish: (() -> Void)?
 
@@ -42,8 +44,9 @@ import Foundation
         return true
     }
     func markLocalRecordingStopped(reason: String) { recordingStops += 1 }
-    func finish(waitForTranslation: Bool = false) {
+    func finish(waitForTranslation: Bool = false, waitForPlayback: Bool = false) {
         finishRequests.append(waitForTranslation)
+        playbackWaitRequests.append(waitForPlayback)
         onFinish?()
     }
 }
@@ -108,6 +111,30 @@ enum GlassesAudioRouteController {
         let before = output.accepted
         controller.onSpeech(firstNewSpeech)
         expect(output.accepted == before, "Leaving the screen discards late speech")
+
+        SimultaneousTranslationRecordStore.glassesSoundEnabled = true
+        let simultaneousTurn = SimultaneousPlaybackProbe()
+        let simultaneousOutput = simultaneousTurn.translationManager!
+        simultaneousOutput.setSpeechPlaybackEnabled(true)
+        simultaneousTurn.isRecording = true
+        simultaneousOutput.onFinish = { [weak simultaneousTurn] in
+            expect(simultaneousTurn?.microphoneStops == 1 && simultaneousTurn?.isRecording == false,
+                   "Simultaneous stop closes mic capture before waiting for audio")
+        }
+        simultaneousTurn.stopRecording()
+        expect(simultaneousTurn.isFinishingTranslation && simultaneousOutput.finishRequests == [true]
+               && simultaneousOutput.playbackWaitRequests == [true], "Enabled simultaneous turn waits for final TTS and queued playback")
+        simultaneousTurn.onSpeech(firstNewSpeech)
+        expect(simultaneousOutput.accepted == [firstNewSpeech], "Trailing speech can play after mic capture stops")
+        simultaneousTurn.onFinished(waitTimedOut: true)
+        expect(!simultaneousTurn.isFinishingTranslation && simultaneousTurn.socketStatus.contains("timed out"),
+               "A timeout releases the simultaneous turn")
+        simultaneousOutput.onFinish = nil
+        simultaneousTurn.toggleGlassesSound()
+        simultaneousTurn.isRecording = true
+        simultaneousTurn.stopRecording()
+        expect(!simultaneousTurn.isFinishingTranslation && simultaneousOutput.finishRequests == [true, false],
+               "Muted simultaneous stop closes without waiting for speech")
 
         var textOnly = ConversationTranslationMessage(
             id: UUID(), side: .phone, sourceLanguage: "English", targetLanguage: "中文",

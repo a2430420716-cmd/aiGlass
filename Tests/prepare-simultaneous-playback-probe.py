@@ -1,4 +1,4 @@
-"""Build playback/phone-stop contract targets from production controller methods."""
+"""Build playback and recording-stop contract targets from production controller methods."""
 from pathlib import Path
 import sys
 
@@ -24,6 +24,8 @@ methods = [block(source, marker) for marker in [
     "    func onGlassesPlaybackStateChanged(",
     "    func onSpeech(",
     "    private func playSpeechOnGlasses(",
+    "    private func stopRealtimeTranslation()",
+    "    func onFinished(",
 ]]
 legacy = "speechReplayBuffer" in source
 output = "import Foundation\n"
@@ -35,9 +37,16 @@ output += """
     var translationManager: RealtimeTranslationManager? = RealtimeTranslationManager()
     var isActive = true
     var isRecording = false
+    var isFinishingTranslation = false
+    var socketReady = true
+    var hasRecorded = false
+    var microphoneStops = 0
     var socketStatus = ""
     var alertMessage: String?
     var speechChunksReceived = 0
+    func stopRecordingOnly() { microphoneStops += 1 }
+    func maybeSaveCurrentRecord() {}
+    func stopRecording() { stopRealtimeTranslation() }
 """
 if legacy:
     output += "    private var speechReplayBuffer = TranslationSpeechReplayBuffer()\n"
