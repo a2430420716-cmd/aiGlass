@@ -528,12 +528,17 @@ struct TranslationConnectionStartup {
 
     func shouldRetryLookup(networkErrorCode: Int?, now: TimeInterval) -> Bool {
         guard stage == .fetchingURL, lookupCount < Self.maximumLookups,
-              let startedAt, let networkErrorCode,
+              let startedAt,
               Self.totalTimeout - (now - startedAt)
                 >= Self.lookupTimeout + Self.retryDelay + Self.socketReadyTimeout else { return false }
+        return Self.isRetryableLookupError(networkErrorCode)
+    }
+
+    static func isRetryableLookupError(_ code: Int?) -> Bool {
         // URL transport failures only. Cancellation, HTTP/auth/business errors,
         // certificate errors and invalid responses must not be retried here.
-        return [-1001, -1003, -1004, -1005, -1006, -1009].contains(networkErrorCode)
+        guard let code else { return false }
+        return [-1001, -1003, -1004, -1005, -1006, -1009].contains(code)
     }
 }
 

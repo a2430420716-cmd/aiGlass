@@ -15,6 +15,8 @@ final class RealtimeTranslationManager: NSObject {
         func onTranslationCompleted()
         func onTranslationFinal(_ text: String)
         func onError(_ message: String)
+        /// Return true if the page has started a replacement session.
+        func onConnectionInterrupted() -> Bool
         /// 可恢复错误（如「上一轮仍在处理」）：会话仍有效，不应中断录音。
         func onRecoverableError(_ message: String)
         func onGlassesPlaybackStateChanged(_ state: GlassesPlaybackState)
@@ -136,7 +138,9 @@ final class RealtimeTranslationManager: NSObject {
                 let stage = self.startup.stage
                 self.logFlow("connection ready timeout", "stage=\(stage.rawValue) totalBudgetSeconds=30 socketBudgetSeconds=10")
                 self.close()
-                self.callback?.onError(Self.startupTimeoutMessage(stage: stage))
+                if self.callback?.onConnectionInterrupted() != true {
+                    self.callback?.onError(Self.startupTimeoutMessage(stage: stage))
+                }
                 return
             }
         }
@@ -199,7 +203,7 @@ final class RealtimeTranslationManager: NSObject {
     @discardableResult
     func markLocalRecordingStarted() -> Bool {
         let allowed = inputState.start(opened: opened,
-                                       ready: ready && !finishState.isFinishing && !finishState.stopSent,
+                                       ready: isReadyForRecording && !finishState.isFinishing && !finishState.stopSent,
                                        now: Date())
         logFlow("input start", "allowed=\(allowed) \(gateDetail)")
         print("[RealtimeTranslation] record input opened allowed=\(allowed)")
@@ -305,6 +309,7 @@ final class RealtimeTranslationManager: NSObject {
         // A stopped pending start must not open a socket or microphone later.
         if isConnecting {
             close()
+            if waitForTranslation { callback?.onFinished(waitTimedOut: true) }
             return
         }
         flushPendingPCM()
@@ -427,6 +432,8 @@ final class RealtimeTranslationManager: NSObject {
                 let message = code == NSURLErrorTimedOut
                     ? Self.startupTimeoutMessage(stage: .fetchingURL) : error.localizedDescription
                 close()
+                if TranslationConnectionStartup.isRetryableLookupError(code),
+                   callback?.onConnectionInterrupted() == true { return }
                 callback?.onError(message)
                 return
             }
@@ -631,6 +638,7 @@ final class RealtimeTranslationManager: NSObject {
             // Other warnings are diagnostic, not a terminal recording failure.
             if type == "warn" { return }
             close()
+            if type == "service_disconnected", callback?.onConnectionInterrupted() == true { return }
             callback?.onError(Self.localizedServiceError(message, disconnected: type == "service_disconnected"))
         default:
             break
@@ -872,6 +880,7 @@ final class RealtimeTranslationManager: NSObject {
         let idleClosure = isIdleBetweenRecordings
         logFlow("socket failed", "idle=\(idleClosure) operation=\(operation) error=\(error.localizedDescription) closeCode=\(task.closeCode.rawValue) \(audioSummary)")
         close()
+        if callback?.onConnectionInterrupted() == true { return }
         if !idleClosure { callback?.onError(error.localizedDescription) }
         callback?.onClosed()
     }
@@ -1115,6 +1124,7 @@ final class RealtimeTranslationManager: NSObject {
 }
 
 extension RealtimeTranslationManager.Callback {
+    func onConnectionInterrupted() -> Bool { false }
     func onFinished(waitTimedOut: Bool) {}
 }
 

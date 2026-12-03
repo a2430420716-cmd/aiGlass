@@ -9,7 +9,7 @@ final class SimultaneousTranslationController: ObservableObject {
     @Published var targetLanguage = "英文"
     @Published var sourceText = ""
     @Published var targetText = ""
-    @Published var socketStatus = L10n.t("正在连接翻译服务...", "Connecting translation service...")
+    @Published var socketStatus = L10n.t("点击下方按钮开始录音", "Tap the button below to start recording")
     @Published var isRecording = false
     @Published private(set) var isConnecting = false
     @Published private(set) var isFinishingTranslation = false
@@ -26,12 +26,11 @@ final class SimultaneousTranslationController: ObservableObject {
     private var permissionGeneration = 0
     private var speechChunksReceived = 0
 
-    private var socketReady = false
-    private var waitingSocketReady = false
-    private var pendingStartRecord = false
+    private var reconnectAttempted = false
+    private var reconnectTask: Task<Void, Never>?
+    private var recordingDuration: TimeInterval = 0
+    private var recordingSegmentStartedAt: TimeInterval?
     private var recordSaved = false
-    private var recordStartedAt: Date?
-    private var recordStoppedAt: Date?
     private var autoStopTask: Task<Void, Never>?
 
     private var sourceSegments: [String] = []
@@ -40,16 +39,16 @@ final class SimultaneousTranslationController: ObservableObject {
     private let maxRecordDuration: TimeInterval = 3 * 60
 
     func start(token: String?) {
+        stop()
         isActive = true
         speechChunksReceived = 0
         DebugLogStore.logTranslation("simultaneous playback preference", detail: "enabled=\(glassesSoundEnabled)")
-        translationManager?.close()
         self.token = token?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let manager = RealtimeTranslationManager(callback: self)
         translationManager = manager
         manager.setSpeechPlaybackEnabled(glassesSoundEnabled)
         manager.setAutoPlayIncomingSpeech(false)
-        connectSocketOnly()
+        socketStatus = L10n.t("点击下方按钮开始录音", "Tap the button below to start recording")
     }
 
     func stop() {
@@ -61,11 +60,10 @@ final class SimultaneousTranslationController: ObservableObject {
             stopRealtimeTranslation()
         } else {
             stopRecordingOnly()
-            saveCurrentRecord()
         }
+        saveCurrentRecord(allowPartial: true)
         translationManager?.close()
         translationManager = nil
-        socketReady = false
     }
 
     func toggleGlassesSound() {
@@ -84,7 +82,6 @@ final class SimultaneousTranslationController: ObservableObject {
         let temp = sourceLanguage
         sourceLanguage = targetLanguage
         targetLanguage = temp
-        reconnectForLanguageChange()
     }
 
     func updateSourceLanguage(_ language: String) {
@@ -93,7 +90,6 @@ final class SimultaneousTranslationController: ObservableObject {
         if sameLanguage(sourceLanguage, targetLanguage) {
             targetLanguage = TranslationLanguage.fallback(excluding: sourceLanguage)
         }
-        reconnectForLanguageChange()
     }
 
     func updateTargetLanguage(_ language: String) {
@@ -102,7 +98,6 @@ final class SimultaneousTranslationController: ObservableObject {
         if sameLanguage(sourceLanguage, targetLanguage) {
             sourceLanguage = TranslationLanguage.fallback(excluding: targetLanguage)
         }
-        reconnectForLanguageChange()
     }
 
     /// 退出前先停录并尝试保存，再 dismiss。
@@ -157,68 +152,53 @@ final class SimultaneousTranslationController: ObservableObject {
             }
             guard !hasActiveRecordingRequest else { return }
 
-            maybeSaveCurrentRecord()
+            saveCurrentRecord(allowPartial: true)
             translationManager?.resetSpeechPlaybackForTurn()
             speechChunksReceived = 0
             isConnecting = true
+            reconnectAttempted = false
             hasRecorded = false
             recordSaved = false
-            recordStartedAt = nil
-            recordStoppedAt = nil
+            recordingDuration = 0
             sourceText = ""
             targetText = ""
             sourceSegments.removeAll()
             targetSegments.removeAll()
-            pendingStartRecord = true
-            // A UI-ready flag cannot validate an application session that the
-            // backend may have closed after one minute without audio activity.
-            socketReady = socketReady && translationManager?.isReadyForRecording == true
-            waitingSocketReady = !socketReady
+            // A new recording owns a new server session, even if the page stayed open.
             translationManager?.setSpeechPlaybackEnabled(glassesSoundEnabled)
-
-            if !socketReady {
-                socketStatus = L10n.t("正在连接翻译服务...", "Connecting translation service...")
-                // Page entry may already be fetching the URL or awaiting ready.
-                // Keep that attempt and its deadline when the user taps Start.
-                if translationManager?.isConnecting != true {
-                    translationManager?.connect(
-                        sourceLanguage: TranslationLanguage.code(forDisplayName: sourceLanguage),
-                        targetLanguage: TranslationLanguage.code(forDisplayName: targetLanguage),
-                        token: token
-                    )
-                }
-            } else {
-                pendingStartRecord = false
-                beginAudioRecord()
-            }
+            socketStatus = L10n.t("正在连接翻译服务...", "Connecting translation service...")
+            connectSocket()
         }
     }
 
     private func stopRealtimeTranslation() {
-        let capturedAudio = isRecording
-        let waitForSpeech = isActive && capturedAudio && glassesSoundEnabled
+        let wasRecording = isRecording
+        let waitForSpeech = isActive && wasRecording && glassesSoundEnabled
             && translationManager?.isReadyForRecording == true
         isFinishingTranslation = waitForSpeech
         // 服务端结束当前 turn 后会关闭连接；下一次录音必须重新建连。
-        socketReady = false
         stopRecordingOnly()
-        isRecording = false
-        hasRecorded = capturedAudio
+        hasRecorded = recordingDuration > 0
         socketStatus = waitForSpeech
             ? L10n.t("正在等待最后一句译文语音…", "Waiting for the last translated audio…")
             : L10n.t("录音已结束", "Recording ended")
-        translationManager?.finish(waitForTranslation: waitForSpeech, waitForPlayback: waitForSpeech)
+        if wasRecording {
+            translationManager?.markLocalRecordingStopped(reason: "simultaneous stop")
+            translationManager?.finish(waitForTranslation: waitForSpeech, waitForPlayback: waitForSpeech)
+        } else {
+            translationManager?.close()
+            saveCurrentRecord(allowPartial: true)
+        }
         maybeSaveCurrentRecord()
     }
 
     private func beginAudioRecord() {
         stopAudioEngine()
         guard translationManager?.markLocalRecordingStarted() == true else {
-            socketStatus = L10n.t("翻译服务尚未就绪，请稍后再试", "Translation service not ready, try again later")
-            isRecording = false
-            isConnecting = false
-            pendingStartRecord = false
-            waitingSocketReady = false
+            translationManager?.close()
+            if !onConnectionInterrupted() {
+                onError(L10n.t("翻译服务尚未就绪，请重试", "Translation service is not ready. Try again."))
+            }
             return
         }
         isConnecting = false
@@ -237,32 +217,32 @@ final class SimultaneousTranslationController: ObservableObject {
                 self.alertMessage = error.localizedDescription
                 self.socketStatus = error.localizedDescription
             })
-            recordStartedAt = Date()
+            recordingSegmentStartedAt = ProcessInfo.processInfo.systemUptime
             socketStatus = L10n.t("正在录音翻译…", "Recording & translating…")
+            if reconnectAttempted {
+                DebugLogStore.logTranslation("simultaneous recording resumed after reconnect")
+            }
             scheduleAutoStop()
             print("[SimultaneousTranslation] audio record started")
         } catch {
             stopAudioEngine()
             translationManager?.markLocalRecordingStopped(reason: "simultaneous audio start failed")
             translationManager?.finish()
-            socketReady = false
-            alertMessage = error.localizedDescription
-            isRecording = false
-            pendingStartRecord = false
-            waitingSocketReady = false
+            onError(error.localizedDescription)
         }
     }
 
     private func stopRecordingOnly() {
+        reconnectTask?.cancel()
+        reconnectTask = nil
         autoStopTask?.cancel()
         autoStopTask = nil
-        if isRecording, recordStoppedAt == nil { recordStoppedAt = Date() }
-        if isRecording || pendingStartRecord || waitingSocketReady {
-            translationManager?.markLocalRecordingStopped(reason: "simultaneous stopRecordingOnly")
+        if let startedAt = recordingSegmentStartedAt {
+            recordingDuration += max(0, ProcessInfo.processInfo.systemUptime - startedAt)
+            recordingSegmentStartedAt = nil
         }
         stopAudioEngine()
-        waitingSocketReady = false
-        pendingStartRecord = false
+        isRecording = false
         isConnecting = false
     }
 
@@ -274,20 +254,15 @@ final class SimultaneousTranslationController: ObservableObject {
     private func scheduleAutoStop() {
         autoStopTask?.cancel()
         autoStopTask = Task { @MainActor in
-            try? await Task.sleep(nanoseconds: UInt64(maxRecordDuration * 1_000_000_000))
+            let remaining = max(0, maxRecordDuration - recordingDuration)
+            try? await Task.sleep(nanoseconds: UInt64(remaining * 1_000_000_000))
             guard !Task.isCancelled, isRecording else { return }
             stopRealtimeTranslation()
             alertMessage = L10n.t("已达到最长录音时长（3分钟）", "Reached max recording length (3 min)")
         }
     }
 
-    private func connectSocketOnly() {
-        guard !token.isEmpty else {
-            socketStatus = L10n.t("未登录，无法连接翻译服务", "Not signed in, cannot connect translation service")
-            return
-        }
-        guard !socketReady, !waitingSocketReady, !pendingStartRecord else { return }
-        socketStatus = L10n.t("正在连接翻译服务...", "Connecting translation service...")
+    private func connectSocket() {
         translationManager?.connect(
             sourceLanguage: TranslationLanguage.code(forDisplayName: sourceLanguage),
             targetLanguage: TranslationLanguage.code(forDisplayName: targetLanguage),
@@ -295,29 +270,19 @@ final class SimultaneousTranslationController: ObservableObject {
         )
     }
 
-    private func reconnectForLanguageChange() {
-        guard !hasActiveRecordingRequest else { return }
-        socketReady = false
-        translationManager?.close()
-        let manager = RealtimeTranslationManager(callback: self)
-        translationManager = manager
-        manager.setSpeechPlaybackEnabled(glassesSoundEnabled)
-        manager.setAutoPlayIncomingSpeech(false)
-        connectSocketOnly()
-    }
-
     private func maybeSaveCurrentRecord() {
         guard !hasActiveRecordingRequest else { return }
         saveCurrentRecord()
     }
 
-    private func saveCurrentRecord() {
+    private func saveCurrentRecord(allowPartial: Bool = false) {
         guard !recordSaved else { return }
         let source = sourceText.trimmingCharacters(in: .whitespacesAndNewlines)
         let target = targetText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !source.isEmpty, !target.isEmpty else { return }
+        let hasCompleteText = !source.isEmpty && !target.isEmpty
+        guard hasCompleteText || (allowPartial && (!source.isEmpty || !target.isEmpty)) else { return }
         recordSaved = true
-        let duration = Int64(((recordStartedAt.map { (recordStoppedAt ?? Date()).timeIntervalSince($0) } ?? 0) * 1000).rounded())
+        let duration = Int64((recordingDuration * 1000).rounded())
         SimultaneousTranslationRecordStore.save(
             sourceLanguage: sourceLanguage,
             targetLanguage: targetLanguage,
@@ -474,12 +439,9 @@ final class SimultaneousTranslationController: ObservableObject {
 extension SimultaneousTranslationController: RealtimeTranslationManager.Callback {
     func onReady() {
         guard isActive else { return }
-        socketReady = true
         // 录音中再次 ready 表示上一轮处理完毕，别把提示退回「点击开始录音」。
         socketStatus = isRecording ? L10n.t("正在录音翻译…", "Recording & translating…") : L10n.t("翻译服务已就绪，点击下方按钮开始录音", "Translation service is ready. Tap the button below to start recording.")
-        if pendingStartRecord, isConnecting, !microphoneCapture.isCapturing {
-            waitingSocketReady = false
-            pendingStartRecord = false
+        if isConnecting, !microphoneCapture.isCapturing {
             beginAudioRecord()
         }
     }
@@ -548,19 +510,40 @@ extension SimultaneousTranslationController: RealtimeTranslationManager.Callback
         socketStatus = waitTimedOut
             ? L10n.t("等待译文语音超时", "Translation audio timed out")
             : L10n.t("录音已结束", "Recording ended")
-        maybeSaveCurrentRecord()
+        saveCurrentRecord(allowPartial: waitTimedOut)
     }
 
     func onError(_ message: String) {
         guard isActive else { return }
-        onFinished(waitTimedOut: true)
-        waitingSocketReady = false
-        pendingStartRecord = false
-        socketReady = false
+        if isFinishingTranslation {
+            onFinished(waitTimedOut: true)
+            alertMessage = socketStatus
+            return
+        }
         stopRecordingOnly()
-        isRecording = false
-        socketStatus = message.isEmpty ? L10n.t("翻译服务异常", "Translation service error") : message
-        alertMessage = message
+        hasRecorded = recordingDuration > 0
+        saveCurrentRecord(allowPartial: true)
+        socketStatus = reconnectAttempted
+            ? L10n.t("重连翻译服务失败，请检查网络后点击录音重试", "Could not reconnect to translation. Check your network and tap Record to try again.")
+            : (message.isEmpty ? L10n.t("翻译服务异常", "Translation service error") : message)
+        alertMessage = socketStatus
+    }
+
+    func onConnectionInterrupted() -> Bool {
+        guard isActive, isRecording || isConnecting, !isFinishingTranslation,
+              !reconnectAttempted else { return false }
+        reconnectAttempted = true
+        stopRecordingOnly()
+        isConnecting = true
+        socketStatus = L10n.t("翻译服务已断开，正在重连…", "Translation disconnected. Reconnecting…")
+        DebugLogStore.logTranslation("simultaneous reconnect scheduled", detail: "delayMs=500")
+        reconnectTask = Task { @MainActor [weak self] in
+            do { try await Task.sleep(nanoseconds: 500_000_000) } catch { return }
+            guard !Task.isCancelled, let self, self.isActive, self.isConnecting else { return }
+            self.reconnectTask = nil
+            self.connectSocket()
+        }
+        return true
     }
 
     func onRecoverableError(_ message: String) {
@@ -571,7 +554,13 @@ extension SimultaneousTranslationController: RealtimeTranslationManager.Callback
     }
 
     func onClosed() {
-        socketReady = false
+        guard isActive else { return }
+        if isRecording || isConnecting {
+            if !onConnectionInterrupted() {
+                onError(L10n.t("翻译服务已断开，请重试", "Translation service disconnected. Try again."))
+            }
+            return
+        }
         onFinished(waitTimedOut: true)
         if !isRecording, !hasRecorded, alertMessage == nil {
             socketStatus = L10n.t("翻译服务已断开", "Translation service disconnected")

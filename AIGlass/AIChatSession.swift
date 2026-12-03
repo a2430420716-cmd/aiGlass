@@ -47,6 +47,13 @@ struct AIChatItem: Identifiable, Equatable {
 final class AIChatSession: ObservableObject {
     static let shared = AIChatSession()
 
+    private struct LiveImageTurn {
+        let imageID: UUID
+        let startedAt: Date
+        let dates: ClosedRange<Date>
+        let answer: String
+    }
+
     @Published private(set) var messages: [AIChatItem] = []
     @Published private(set) var isLoadingHistory = false
     @Published private(set) var canLoadMoreHistory = false
@@ -58,6 +65,9 @@ final class AIChatSession: ObservableObject {
     private var matchableHistoryIDs = Set<UUID>()
     private var reconciledHistoryIDs = Set<UUID>()
     private var liveVoiceWindows: [UUID: (start: Date, dates: ClosedRange<Date>)] = [:]
+    private var imageUploads: [UUID: Task<Void, Never>] = [:]
+    private var imageUploadRevision = 0
+    private var liveImageTurns: [UUID: LiveImageTurn] = [:]
     private var currentHistoryPage = 0
     private var lastHistoryPage = 1
     private var loadedToken: String?
@@ -116,20 +126,30 @@ final class AIChatSession: ObservableObject {
     }
 
     func completeImageRecognition(jpeg: Data, token: String?) {
-        replaceLoading(with: .userImage(jpeg))
+        let imageID = replaceLoading(with: .userImage(jpeg))
         let pending = AIChatItem(kind: .aiText(L10n.t("识别中…", "Recognizing…")))
         messages.append(pending)
-        Task { await requestImageChat(jpeg: jpeg, token: token, pendingID: pending.id) }
-    }
-
-    private func requestImageChat(jpeg: Data, token: String?, pendingID: UUID) async {
         guard let token, !token.isEmpty else {
             print("[image_chat] missing token")
-            replaceAIMessage(id: pendingID, with: .error(L10n.t("未登录，无法识别", "Not signed in, cannot recognize")))
+            replaceAIMessage(id: pending.id, with: .error(L10n.t("未登录，无法识别", "Not signed in, cannot recognize")))
             return
         }
+
+        if loadedToken == nil { loadedToken = token }
+        imageUploadRevision += 1
+        imageUploads[pending.id] = Task {
+            await requestImageChat(
+                jpeg: jpeg, token: token, imageID: imageID, pendingID: pending.id, startedAt: pending.date
+            )
+        }
+    }
+
+    private func requestImageChat(jpeg: Data, token: String, imageID: UUID, pendingID: UUID, startedAt: Date) async {
+        defer { imageUploads[pendingID] = nil }
+        guard !Task.isCancelled else { return }
         do {
             let result = try await ArkChatService.imageChat(jpeg: jpeg, token: token)
+            guard !Task.isCancelled else { return }
             AIVoiceChatManager.shared.playSpeechResponse(result)
             let text = result.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             if AIChatRecordFilter.isExecutionCommand(text) {
@@ -137,9 +157,17 @@ final class AIChatSession: ObservableObject {
             } else if text.isEmpty {
                 replaceAIMessage(id: pendingID, with: .error(L10n.t("识别结果为空", "Empty recognition result")))
             } else {
+                let finishedAt = Date()
+                liveImageTurns[pendingID] = LiveImageTurn(
+                    imageID: imageID,
+                    startedAt: startedAt,
+                    dates: min(startedAt, finishedAt).addingTimeInterval(-5)...max(startedAt, finishedAt).addingTimeInterval(5),
+                    answer: text
+                )
                 replaceAIMessage(id: pendingID, with: .aiText(text))
             }
         } catch {
+            guard !Task.isCancelled else { return }
             print("[image_chat] error \(error)")
             replaceAIMessage(
                 id: pendingID,
@@ -250,37 +278,93 @@ final class AIChatSession: ObservableObject {
     // MARK: - Private
 
     private func loadHistoryPage(_ page: Int, token: String, refresh: Bool) async {
-        guard !isLoadingHistory else { return }
-        isLoadingHistory = true
-        defer { isLoadingHistory = false }
-
         do {
-            let result = try await ArkChatService.visitLog(page: page, token: token)
-            guard loadedToken == token else { return }
-            currentHistoryPage = max(1, result.currentPage)
-            lastHistoryPage = max(currentHistoryPage, result.lastPage)
-            canLoadMoreHistory = result.hasMore || currentHistoryPage < lastHistoryPage
+            // Wait for the local image result before displaying a history snapshot that may contain it.
+            while !Task.isCancelled, loadedToken == token {
+                if let upload = imageUploads.values.first {
+                    await upload.value
+                    continue
+                }
+                guard !isLoadingHistory else { return }
+                isLoadingHistory = true
+                defer { isLoadingHistory = false }
 
-            // 接口每页为新→旧；界面按旧→新显示。
-            let pageMessages = makeHistoryMessages(from: result.items.reversed())
-            if refresh {
-                let liveMessages = messages.filter { !historyMessageIDs.contains($0.id) }
-                let pendingMessages = unreconciledLiveMessages(liveMessages, history: pageMessages)
-                historyMessageIDs = Set(pageMessages.map(\.id))
-                messages = pageMessages + pendingMessages
-            } else {
-                let existingIDs = Set(messages.map(\.id))
-                let newMessages = usefulTimestamps(pageMessages.filter { !existingIDs.contains($0.id) })
-                historyMessageIDs.formUnion(pageMessages.map(\.id))
-                messages.insert(contentsOf: newMessages, at: 0)
+                let revision = imageUploadRevision
+                let result = try await ArkChatService.visitLog(page: page, token: token)
+                guard !Task.isCancelled, loadedToken == token else { return }
+                // An upload that started during the fetch can leave a partial pair in this snapshot.
+                guard revision == imageUploadRevision else { continue }
+                applyHistoryPage(result, refresh: refresh)
+                return
             }
-            print(
-                "[visit_log] applied page=\(currentHistoryPage)/\(lastHistoryPage) "
-                    + "items=\(pageMessages.count) more=\(canLoadMoreHistory)"
-            )
         } catch {
             print("[visit_log] load failed page=\(page): \(error.localizedDescription)")
         }
+    }
+
+    private func applyHistoryPage(_ result: VisitLogPage, refresh: Bool) {
+        currentHistoryPage = max(1, result.currentPage)
+        lastHistoryPage = max(currentHistoryPage, result.lastPage)
+        canLoadMoreHistory = result.hasMore || currentHistoryPage < lastHistoryPage
+
+        // 接口每页为新→旧；界面按旧→新显示。
+        let pageMessages = makeHistoryMessages(from: result.items.reversed())
+        let replacedImageIDs = reconciledImageMessageIDs(in: result.items, messages: pageMessages)
+        if refresh {
+            let liveMessages = messages.filter {
+                !historyMessageIDs.contains($0.id) && !replacedImageIDs.contains($0.id)
+            }
+            let pendingMessages = unreconciledLiveMessages(liveMessages, history: pageMessages)
+            historyMessageIDs = Set(pageMessages.map(\.id))
+            messages = pageMessages + pendingMessages
+        } else {
+            let existingIDs = Set(messages.map(\.id))
+            let newMessages = usefulTimestamps(pageMessages.filter { !existingIDs.contains($0.id) })
+            historyMessageIDs.formUnion(pageMessages.map(\.id))
+            let remaining = replacedImageIDs.isEmpty
+                ? messages
+                : usefulTimestamps(messages.filter { !replacedImageIDs.contains($0.id) })
+            messages = newMessages + remaining
+        }
+        print(
+            "[visit_log] applied page=\(currentHistoryPage)/\(lastHistoryPage) "
+                + "items=\(pageMessages.count) more=\(canLoadMoreHistory)"
+        )
+    }
+
+    private func reconciledImageMessageIDs(in records: [VisitLogItem], messages: [AIChatItem]) -> Set<UUID> {
+        guard !liveImageTurns.isEmpty else { return [] }
+
+        let visible = Dictionary(uniqueKeysWithValues: messages.map { ($0.id, $0) })
+        // The image endpoint does not return record IDs. Require a complete,
+        // adjacent image/reply pair within the lifetime of a single upload.
+        let pairs = zip(records, records.dropFirst()).compactMap { reply, image -> (AIChatItem, AIChatItem)? in
+            guard reply.type == 2, reply.contentType == 1, image.type == 1, image.contentType == 2,
+                  let replyRecordID = reply.id, let imageRecordID = image.id,
+                  let replyID = localHistoryIDs[replyRecordID], let imageID = localHistoryIDs[imageRecordID],
+                  matchableHistoryIDs.contains(replyID), matchableHistoryIDs.contains(imageID),
+                  let replyMessage = visible[replyID], let imageMessage = visible[imageID],
+                  replyMessage.date >= imageMessage.date else { return nil }
+            return (imageMessage, replyMessage)
+        }
+
+        var replaced = Set<UUID>()
+        for (pendingID, turn) in liveImageTurns.sorted(by: { $0.value.startedAt < $1.value.startedAt }) {
+            let candidates = pairs.filter { image, reply in
+                !reconciledHistoryIDs.contains(image.id) && !reconciledHistoryIDs.contains(reply.id)
+                    && turn.dates.contains(image.date) && turn.dates.contains(reply.date)
+                    && historyFirstSeenAt[image.id].map { $0 >= turn.startedAt } == true
+                    && historyFirstSeenAt[reply.id].map { $0 >= turn.startedAt } == true
+                    && reply.kind == .aiText(turn.answer)
+            }
+            guard candidates.count == 1, let (image, reply) = candidates.first else { continue }
+            reconciledHistoryIDs.insert(image.id)
+            reconciledHistoryIDs.insert(reply.id)
+            replaced.insert(turn.imageID)
+            replaced.insert(pendingID)
+            liveImageTurns[pendingID] = nil
+        }
+        return replaced
     }
 
     /// Match each new server row at most once. Text equality alone must never
@@ -323,6 +407,9 @@ final class AIChatSession: ObservableObject {
         matchableHistoryIDs.removeAll()
         reconciledHistoryIDs.removeAll()
         liveVoiceWindows.removeAll()
+        imageUploads.values.forEach { $0.cancel() }
+        imageUploads.removeAll()
+        liveImageTurns.removeAll()
     }
 
     private func makeHistoryMessages<S: Sequence>(from items: S) -> [AIChatItem]
@@ -463,14 +550,16 @@ final class AIChatSession: ObservableObject {
         loadingMessageID = nil
     }
 
-    private func replaceLoading(with kind: AIChatItem.Kind) {
+    @discardableResult
+    private func replaceLoading(with kind: AIChatItem.Kind) -> UUID {
+        defer { loadingMessageID = nil }
         if let id = loadingMessageID,
            let index = messages.firstIndex(where: { $0.id == id }) {
             messages[index] = AIChatItem(id: id, kind: kind, date: messages[index].date)
-            loadingMessageID = nil
-        } else {
-            messages.append(AIChatItem(kind: kind))
-            loadingMessageID = nil
+            return id
         }
+        let item = AIChatItem(kind: kind)
+        messages.append(item)
+        return item.id
     }
 }

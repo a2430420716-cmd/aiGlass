@@ -205,6 +205,7 @@ struct HomeView: View {
     @State private var navigateToAITranslation = false
     /// 点卡片手动重连中的设备（搜索 → 连接期间禁止重复点击）。
     @State private var reconnectingDeviceID: String?
+    @State private var reconnectTimeoutTask: Task<Void, Never>?
     /// 重连失败结果：卡片恢复可点，文案提示未找到 / 连接失败。
     @State private var reconnectFailure: DeviceReconnectFailure?
     /// 用户主动点击硬重连后仍失败，提示重启眼镜与手机系统蓝牙。
@@ -356,6 +357,7 @@ struct HomeView: View {
                 loadingText: pairingCoordinator.pairingSheetLoadingText,
                 isConnecting: pairingCoordinator.isPairingSheetConnecting,
                 isBinding: pairingCoordinator.isBindingDevice,
+                notice: pairingCoordinator.pairingSearchNotice,
                 onPair: { pairingCoordinator.pairWithDiscoveredDevice(id: $0) },
                 onCancel: { pairingCoordinator.cancelSearching() }
             )
@@ -449,6 +451,10 @@ struct HomeView: View {
         }
         .onDisappear {
             homeIsVisible = false
+            reconnectTimeoutTask?.cancel()
+            reconnectTimeoutTask = nil
+            reconnectingDeviceID = nil
+            showHardReconnectFailureAlert = false
             systemVolume.endPollingWhileVisible()
         }
         .onViewWillAppear {
@@ -457,7 +463,11 @@ struct HomeView: View {
             systemVolume.refresh()
         }
         .onChangeCompat(of: ble.isReady) { ready in
-            if ready, canManageHomeConnection {
+            guard ready else { return }
+            reconnectTimeoutTask?.cancel()
+            reconnectTimeoutTask = nil
+            showHardReconnectFailureAlert = false
+            if canManageHomeConnection {
                 synchronizeConnectedHomeCard(reason: "ble-ready")
             }
         }
@@ -518,7 +528,7 @@ struct HomeView: View {
                     showsTabBar: $showsTabBar,
                     reconnectingDeviceID: $reconnectingDeviceID,
                     reconnectFailure: $reconnectFailure,
-                    onHardReconnectFailed: showHardReconnectFailureGuidance,
+                    onHardReconnectFailed: showHardReconnectFailureGuidance(for:),
                     onFindDeviceTap: openPairingFlowFromHome,
                     onOpenSettings: openGlassesSettings,
                     onEditName: { editingDevice = $0 },
@@ -785,11 +795,14 @@ struct HomeView: View {
             return
         }
         authSession.selectedHomeDeviceKey = serial
+        reconnectTimeoutTask?.cancel()
+        reconnectTimeoutTask = nil
+        showHardReconnectFailureAlert = false
         reconnectFailure = nil
         reconnectingDeviceID = nil
         if ble.isConnectionInProgress || ble.connectionState == .scanning {
             reconnectingDeviceID = card.id
-            scheduleReconnectTimeout(for: card.id)
+            scheduleReconnectTimeout(for: card.id, peripheralID: id)
         }
     }
 
@@ -801,21 +814,27 @@ struct HomeView: View {
     }
 
     /// 兜底超时：BLE 侧扫描/连接超时通常先到，这里防止状态卡住转圈不停。
-    private func scheduleReconnectTimeout(for cardID: String) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 90) {
-            guard reconnectingDeviceID == cardID else { return }
-            let ble = pairingCoordinator.astraA1BleManager
-            guard !ble.isReady else { return }
+    private func scheduleReconnectTimeout(for cardID: String, peripheralID: UUID) {
+        reconnectTimeoutTask = Task { @MainActor in
+            do { try await Task.sleep(nanoseconds: 90_000_000_000) } catch { return }
+            guard !Task.isCancelled, reconnectingDeviceID == cardID else { return }
+            reconnectTimeoutTask = nil
             reconnectingDeviceID = nil
+            guard canManageHomeConnection, scenePhase == .active, !ble.isReady,
+                  ble.savedPeripheralUUIDString?.caseInsensitiveCompare(peripheralID.uuidString) == .orderedSame else { return }
             reconnectFailure = DeviceReconnectFailure(
                 deviceID: cardID,
                 isNotFound: !ble.isConnectionInProgress
             )
-            showHardReconnectFailureGuidance()
+            DebugLogStore.logConnect("home reconnect UI timeout", detail: "id=\(peripheralID.uuidString) timeoutSeconds=90")
+            showHardReconnectFailureGuidance(for: cardID)
         }
     }
 
-    private func showHardReconnectFailureGuidance() {
+    private func showHardReconnectFailureGuidance(for cardID: String) {
+        let cards = homeDeviceCards
+        guard canManageHomeConnection, scenePhase == .active, !ble.isReady,
+              cards.indices.contains(selectedDeviceIndex), cards[selectedDeviceIndex].id == cardID else { return }
         showHardReconnectFailureAlert = true
     }
 
@@ -1100,7 +1119,7 @@ private struct DeviceCarouselSection: View {
     @Binding var showsTabBar: Bool
     @Binding var reconnectingDeviceID: String?
     @Binding var reconnectFailure: DeviceReconnectFailure?
-    let onHardReconnectFailed: () -> Void
+    let onHardReconnectFailed: (String) -> Void
     let onFindDeviceTap: () -> Void
     let onOpenSettings: (DeviceCardData) -> Void
     let onEditName: (DeviceCardData) -> Void
@@ -1198,7 +1217,7 @@ private struct DeviceCarouselSection: View {
             case .failed:
                 guard let cardID = reconnectingDeviceID else { return }
                 reconnectingDeviceID = nil
-                onHardReconnectFailed()
+                if !ble.didExhaustHomeReconnect { onHardReconnectFailed(cardID) }
                 if ble.manualHardReconnectPeripheralUUIDString != nil {
                     reconnectFailure = nil
                 } else {
@@ -1208,11 +1227,11 @@ private struct DeviceCarouselSection: View {
                     )
                 }
             case .disconnected, .bluetoothUnavailable:
-                let hardReconnectWasActive = reconnectingDeviceID != nil
+                let cardID = reconnectingDeviceID
                 reconnectingDeviceID = nil
                 reconnectFailure = nil
-                if hardReconnectWasActive {
-                    onHardReconnectFailed()
+                if let cardID {
+                    onHardReconnectFailed(cardID)
                 }
             case .idle:
                 reconnectingDeviceID = nil

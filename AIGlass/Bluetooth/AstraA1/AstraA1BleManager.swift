@@ -87,6 +87,7 @@ final class AstraA1BleManager: NSObject, ObservableObject {
     @Published private(set) var connectionState: AstraA1ConnectionState = .idle
     @Published private(set) var statusMessage = L10n.t("查找设备中...", "Looking for devices...")
     @Published private(set) var discoveredPairingDevices: [DiscoveredBLEDevice] = []
+    @Published private(set) var pairingScanWaitedForCandidates = false
     @Published private(set) var deviceName: String?
     @Published private(set) var deviceModel: String?
     @Published private(set) var deviceSN: String?
@@ -1115,6 +1116,10 @@ final class AstraA1BleManager: NSObject, ObservableObject {
             return
         }
         let peripheral = systemPeripheral ?? peripheral
+        if boundBLEReconnectPolicy.isHomeRetry, peripheral.state == .disconnecting {
+            startSystemReconnectMonitor()
+            return
+        }
         if shouldRequireTemporaryManualHardReconnect(for: peripheral) {
             requireTemporaryManualHardReconnect(for: peripheral, source: "armSystemAutoConnect")
             return
@@ -1187,6 +1192,10 @@ final class AstraA1BleManager: NSObject, ObservableObject {
     var manualHardReconnectPeripheralUUIDString: String? {
         guard case .failed = connectionState else { return nil }
         return manualHardReconnectPeripheralID?.uuidString
+    }
+
+    var didExhaustHomeReconnect: Bool {
+        boundBLEReconnectPolicy.isHomeRetry && boundBLEReconnectPolicy.isExhausted
     }
 
     /// `retrievePeripherals` 只代表系统缓存过外设，不能证明「设置 > 蓝牙」当前已连接。
@@ -1818,6 +1827,25 @@ final class AstraA1BleManager: NSObject, ObservableObject {
         boundBLEReconnectPolicy.noteConnectionFailure(now: ProcessInfo.processInfo.systemUptime)
     }
 
+    @discardableResult
+    private func recoverHomeConnectFailure(for peripheral: CBPeripheral, reason: String) -> Bool {
+        guard boundBLEReconnectPolicy.isHomeRetry, !isPairingSessionActive,
+              !isManualHardReconnectAttemptInProgress, autoReconnectEnabled, !userInitiatedDisconnect,
+              connectedPeripheral === peripheral, savedPeripheralID() == peripheral.identifier else { return false }
+        recordBoundBLEAttemptFailure()
+        reconnectPeripheral = peripheral
+        systemTransportConnectedPeripheralIDs.remove(peripheral.identifier)
+        resetConnectionHandles()
+        if stopBoundReconnectIfExhausted() { return true }
+        updateState(.scanning)
+        if peripheral.state != .disconnected {
+            centralManager.cancelPeripheralConnection(peripheral)
+        }
+        connectLog("home BLE reconnect will rediscover target", detail: "id=\(peripheral.identifier.uuidString) reason=\(reason) failedAttempts=\(boundBLEReconnectPolicy.failedAttempts)")
+        startSystemReconnectMonitor()
+        return true
+    }
+
     /// Stop after three total automatic attempts; wait for a new system event.
     @discardableResult
     private func stopBoundReconnectIfExhausted() -> Bool {
@@ -1861,17 +1889,19 @@ final class AstraA1BleManager: NSObject, ObservableObject {
             suspendConnectionForPendingUnpair(peripheralID: id)
             return false
         }
-        guard boundBLEReconnectPolicy.canRetry(now: ProcessInfo.processInfo.systemUptime) else { return false }
+        guard boundBLEReconnectPolicy.canRetry(now: ProcessInfo.processInfo.systemUptime) else {
+            return boundBLEReconnectPolicy.isHomeRetry
+        }
         if boundReconnectScanTargetID == id { return true }
         let cached = centralManager.retrievePeripherals(withIdentifiers: [id]).first
             ?? reconnectPeripheral.flatMap({ $0.identifier == id ? $0 : nil })
         if let peripheral = cached {
             // Wait for release callbacks before issuing a new connection request.
-            if peripheral.state == .disconnecting {
+            if peripheral.state == .disconnecting, !boundBLEReconnectPolicy.isHomeRetry {
                 startSystemReconnectMonitor()
                 return true
             }
-            if !boundBLEReconnectPolicy.requiresRediscovery {
+            if peripheral.state != .disconnecting, !boundBLEReconnectPolicy.requiresRediscovery {
                 connectLog("reconnect saved BLE without system connection", detail: "source=\(source) id=\(id.uuidString)")
                 standingConnectAllowed = true
                 armSystemAutoConnect(peripheral, force: true)
@@ -1879,21 +1909,26 @@ final class AstraA1BleManager: NSObject, ObservableObject {
             }
         }
         guard !centralManager.isScanning,
-              boundBLEReconnectPolicy.claimScan(now: ProcessInfo.processInfo.systemUptime) else { return false }
+              boundBLEReconnectPolicy.claimScan(now: ProcessInfo.processInfo.systemUptime) else {
+            return boundBLEReconnectPolicy.isHomeRetry
+        }
         boundReconnectScanTargetID = id
         hasStartedConnect = false
         updateState(.scanning)
         connectLog("bound BLE reconnect scan started", detail: "source=\(source) id=\(id.uuidString); exact UUID only")
         // Some firmware omits service UUIDs in advertisements. Match identity in didDiscover.
-        centralManager.scanForPeripherals(withServices: nil, options: [CBCentralManagerScanOptionAllowDuplicatesKey: false])
+        centralManager.scanForPeripherals(
+            withServices: nil,
+            options: [CBCentralManagerScanOptionAllowDuplicatesKey: boundBLEReconnectPolicy.isHomeRetry]
+        )
         let work = DispatchWorkItem { [weak self] in
             guard let self, self.boundReconnectScanTargetID == id else { return }
             self.stopScan()
             guard self.autoReconnectEnabled, !self.userInitiatedDisconnect,
                   self.savedPeripheralID() == id else { return }
-            self.updateState(.disconnected)
             self.boundBLEReconnectPolicy.noteConnectionFailure(now: ProcessInfo.processInfo.systemUptime)
             self.connectLog("bound BLE reconnect scan timed out", detail: "id=\(id.uuidString); retry after cooldown")
+            if !self.boundBLEReconnectPolicy.isHomeRetry { self.updateState(.disconnected) }
             self.startSystemReconnectMonitor()
         }
         boundReconnectScanTimeoutWorkItem = work
@@ -4592,6 +4627,7 @@ final class AstraA1BleManager: NSObject, ObservableObject {
         probeCandidates.removeAll()
         probedIDs.removeAll()
         discoveredPairingDevices = []
+        pairingScanWaitedForCandidates = false
         discoveredPeripherals = [:]
         pairingAdvertisedNames = [:]
         isPairingSessionActive = true
@@ -4683,11 +4719,13 @@ final class AstraA1BleManager: NSObject, ObservableObject {
         gattDiscoveryAttempt = 0
         updateState(.connecting)
 
-        if peripheral.state == .connected || peripheral.state == .connecting {
+        if peripheral.state != .disconnected {
             print("\(logTag) user pairing: reset existing link to trigger system pairing")
             pendingUserPairingPeripheral = peripheral
             connectedPeripheral = peripheral
-            centralManager.cancelPeripheralConnection(peripheral)
+            if peripheral.state != .disconnecting {
+                centralManager.cancelPeripheralConnection(peripheral)
+            }
             return
         }
 
@@ -4705,6 +4743,7 @@ final class AstraA1BleManager: NSObject, ObservableObject {
     }
 
     private func resumePendingUserPairingConnect(_ peripheral: CBPeripheral) {
+        pendingUserPairingPeripheral = nil
         connectedPeripheral = peripheral
         reconnectPeripheral = peripheral
         peripheral.delegate = self
@@ -4734,6 +4773,7 @@ final class AstraA1BleManager: NSObject, ObservableObject {
         }
 
         userPairingRetryCount += 1
+        let retryCount = userPairingRetryCount
         print("\(logTag) retry user pairing (\(userPairingRetryCount)/\(maxUserPairingRetries)): \(reason)")
         cancelConnectWatchdog()
         cancelDiscoverServicesWorkItem()
@@ -4752,7 +4792,8 @@ final class AstraA1BleManager: NSObject, ObservableObject {
         gattDiscoveryAttempt = 0
 
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
-            guard let self, self.isUserInitiatedPairingConnect else { return }
+            guard let self, self.isUserInitiatedPairingConnect,
+                  self.userPairingTargetID == targetID, self.userPairingRetryCount == retryCount else { return }
             self.connectForUserPairing(to: peripheral)
         }
     }
@@ -4913,19 +4954,27 @@ final class AstraA1BleManager: NSObject, ObservableObject {
         guard prepareCentralManager(allowAuthorizationRequest: allowAuthorizationRequest) else { return false }
         if savedPeripheralID() != peripheralID {
             var retry = BoundBLEReconnectPolicy()
-            retry.beginUserRetry()
+            retry.beginUserRetry(fromHome: true)
             homeSelectionRetryPolicies[peripheralID] = retry
             return selectBoundHomeDevice(peripheralID: peripheralID, reason: reason)
         }
-        guard !isReady, !isConnectionInProgress else { return true }
+        guard !isReady else { return true }
+        if isConnectionInProgress {
+            if !boundBLEReconnectPolicy.isHomeRetry,
+               standingConnectPeripheralID == peripheralID, let peripheral = connectedPeripheral {
+                boundBLEReconnectPolicy.beginUserRetry(fromHome: true)
+                if connectWatchdogWorkItem == nil { startConnectWatchdog(for: peripheral) }
+            }
+            return true
+        }
         guard boundReconnectScanTargetID != peripheralID, !isManualReconnectScan,
               !isManualHardReconnectAttemptInProgress else { return true }
         if case .failed = connectionState,
-           manualHardReconnectPeripheralID == peripheralID,
+           manualHardReconnectPeripheralID == peripheralID, !didExhaustHomeReconnect,
            freshlyRetrievedSystemConnectedPeripheral(matching: peripheralID) != nil {
             return hardReconnectAfterUserTap(peripheralID: peripheralID)
         }
-        boundBLEReconnectPolicy.beginUserRetry()
+        boundBLEReconnectPolicy.beginUserRetry(fromHome: true)
         boundBLEAttemptFailureCounted = false
         homeSelectionRetryPolicies[peripheralID] = boundBLEReconnectPolicy
         cancelManualHardReconnectState(reason: "explicit home retry")
@@ -5946,24 +5995,15 @@ final class AstraA1BleManager: NSObject, ObservableObject {
             options: [CBCentralManagerScanOptionAllowDuplicatesKey: isManualPairingScan]
         )
 
-        if !isManualPairingScan {
-            scheduleProbeStart()
+        if isManualPairingScan {
+            schedulePairingScanTimeout()
+            return
         }
+        scheduleProbeStart()
 
         let workItem = DispatchWorkItem { [weak self] in
             guard let self else { return }
             if case .scanning = self.connectionState {
-                if self.isManualPairingScan {
-                    print("\(self.logTag) pairing scan keep-alive")
-                    if !self.centralManager.isScanning {
-                        self.centralManager.scanForPeripherals(
-                            withServices: nil,
-                            options: [CBCentralManagerScanOptionAllowDuplicatesKey: true]
-                        )
-                    }
-                    self.schedulePairingScanTimeout()
-                    return
-                }
                 self.stopScan()
                 print("\(self.logTag) scan timeout, devices logged: \(self.loggedPeripheralIDs.count)")
                 self.updateState(.failed(L10n.t("未找到设备，请确认眼镜已开机并进入配对状态", "Device not found. Make sure glasses are on and in pairing mode")))
@@ -5978,6 +6018,10 @@ final class AstraA1BleManager: NSObject, ObservableObject {
         let workItem = DispatchWorkItem { [weak self] in
             guard let self else { return }
             if case .scanning = self.connectionState, self.isManualPairingScan {
+                if !self.pairingScanWaitedForCandidates, self.discoveredPairingDevices.isEmpty {
+                    self.pairingScanWaitedForCandidates = true
+                    self.connectLog("pairing scan still has no candidates", detail: "model=\(self.pairingModelNameFilter ?? "nil") observedPeripherals=\(self.loggedPeripheralIDs.count)")
+                }
                 if !self.centralManager.isScanning {
                     self.centralManager.scanForPeripherals(
                         withServices: nil,
@@ -6969,7 +7013,7 @@ final class AstraA1BleManager: NSObject, ObservableObject {
         }
     }
 
-    /// GATT 流水线看门狗；已绑定设备尚不可达时保留原生请求，不用 20 秒取消它。
+    /// Keep passive reconnects pending while the device sleeps. Home requests have a retry deadline.
     private func startConnectWatchdog(
         for peripheral: CBPeripheral,
         timeoutOverride: TimeInterval? = nil
@@ -6982,7 +7026,7 @@ final class AstraA1BleManager: NSObject, ObservableObject {
             : standingConnectRetryIntervalSeconds
         let timeout = timeoutOverride
             ?? (isProbingService && isManualPairingScan ? PairingProbeStartPolicy.manualPhaseTimeout
-                : (isStandingAttempt ? standingTimeout : connectWatchdogSeconds))
+                : (isStandingAttempt && !boundBLEReconnectPolicy.isHomeRetry ? standingTimeout : connectWatchdogSeconds))
         let token: GATTWatchdogToken
         if isStandingAttempt {
             // A2DP audio, cached identity and connection-event registration are
@@ -6994,6 +7038,7 @@ final class AstraA1BleManager: NSObject, ObservableObject {
             guard let armed = gattWatchdogPolicy.armBoundReconnect(
                 peripheralID: peripheral.identifier, phase: phase,
                 hasTransportEvidence: hasTransportEvidence,
+                limitReachabilityWait: boundBLEReconnectPolicy.isHomeRetry,
                 now: ProcessInfo.processInfo.systemUptime, timeout: timeout
             ) else {
                 connectLog("bound BLE waiting for reachability", detail: "id=\(peripheral.identifier.uuidString) nativeConnectRetained=true failureBudgetUnchanged=true peripheralState=\(peripheralStateDescription(peripheral.state))")
@@ -7092,9 +7137,8 @@ final class AstraA1BleManager: NSObject, ObservableObject {
             }
 
             if isStandingConnect {
-                // Only a claim with previously observed BLE transport reaches this
-                // timeout. An unreachable bound target keeps its native request.
                 if self.freshlyRetrievedSystemConnectedPeripheral(matching: peripheral.identifier) == nil {
+                    if self.recoverHomeConnectFailure(for: peripheral, reason: "native connect timeout") { return }
                     self.recordBoundBLEAttemptFailure()
                     self.systemTransportConnectedPeripheralIDs.remove(peripheral.identifier)
                     self.standingConnectPeripheralID = nil
@@ -8027,6 +8071,14 @@ final class AstraA1BleManager: NSObject, ObservableObject {
         let serviceUUIDs = (advertisementData[CBAdvertisementDataServiceUUIDsKey] as? [CBUUID])?
             .map(\.uuidString)
             .joined(separator: ", ") ?? "(none)"
+        if isManualPairingScan {
+            let generation = advertisedProtocolGeneration(advertisementData)
+            if generation != .unknown || PairingDeviceNamePolicy.matchesModel(pairingModelNameFilter, deviceName: peripheral.name ?? "") {
+                let localName = advertisementData[CBAdvertisementDataLocalNameKey] as? String ?? "none"
+                let connectable = (advertisementData[CBAdvertisementDataIsConnectable] as? Bool).map { String($0) } ?? "unknown"
+                connectLog("pairing glasses advertisement received", detail: "id=\(id.uuidString) advertisedName=\(localName) generation=\(generation.rawValue) connectable=\(connectable) selectedModel=\(pairingModelNameFilter ?? "nil")")
+            }
+        }
 
         print("\(logTag) ---------- SCAN DEVICE ----------")
         print("\(logTag) name: \(name.isEmpty ? "(no name)" : name)")
@@ -8427,7 +8479,8 @@ extension AstraA1BleManager: CBCentralManagerDelegate {
             if let targetID = boundReconnectScanTargetID {
                 guard autoReconnectEnabled, !userInitiatedDisconnect,
                       savedPeripheralID() == targetID,
-                      peripheral.identifier == targetID else { return }
+                      peripheral.identifier == targetID, peripheral.state != .disconnecting,
+                      (advertisementData[CBAdvertisementDataIsConnectable] as? Bool) != false else { return }
                 boundBLEReconnectPolicy.didRediscoverTarget()
                 stopScan()
                 reconnectPeripheral = peripheral
@@ -8632,6 +8685,8 @@ extension AstraA1BleManager: CBCentralManagerDelegate {
                 return
             }
             if stopBoundReconnectIfExhausted() { return }
+            if boundBLEReconnectPolicy.isHomeRetry, connectedPeripheral == nil,
+               boundBLEReconnectPolicy.requiresRediscovery { return }
             if isPairingSessionActive,
                isManualPairingScan,
                !isUserInitiatedPairingConnect,
@@ -8661,6 +8716,12 @@ extension AstraA1BleManager: CBCentralManagerDelegate {
                 detail: "error=\(error?.localizedDescription ?? "unknown") id=\(peripheral.identifier.uuidString) autoReconnect=\(autoReconnectEnabled)",
                 direction: .received
             )
+            if let pending = pendingUserPairingPeripheral, peripheral.identifier == pending.identifier,
+               isPairingSessionActive, isUserInitiatedPairingConnect,
+               userPairingTargetID == peripheral.identifier, peripheral.state == .disconnected {
+                resumePendingUserPairingConnect(pending)
+                return
+            }
             if isProbingService {
                 handleProbeFailed(reason: error?.localizedDescription ?? "connect failed")
                 return
@@ -8684,6 +8745,7 @@ extension AstraA1BleManager: CBCentralManagerDelegate {
                 resumePairingScanAfterFailure()
                 return
             }
+            if recoverHomeConnectFailure(for: peripheral, reason: "didFailToConnect") { return }
             resetConnectionHandles()
             updateState(.failed(error?.localizedDescription ?? L10n.t("BLE连接失败", "BLE connection failed")))
             if autoReconnectEnabled, !userInitiatedDisconnect,
@@ -8765,6 +8827,8 @@ extension AstraA1BleManager: CBCentralManagerDelegate {
 
             cancelConnectWatchdog()
             if let pending = pendingUserPairingPeripheral, peripheral.identifier == pending.identifier {
+                guard isPairingSessionActive, isUserInitiatedPairingConnect,
+                      userPairingTargetID == peripheral.identifier else { return }
                 print("\(logTag) user pairing: fresh connect after reset")
                 resumePendingUserPairingConnect(pending)
                 return
@@ -8778,6 +8842,8 @@ extension AstraA1BleManager: CBCentralManagerDelegate {
                 retryUserPairingConnect(reason: error?.localizedDescription ?? "disconnected")
                 return
             }
+            if isConnectionInProgress,
+               recoverHomeConnectFailure(for: peripheral, reason: "didDisconnect during connect") { return }
 
             reconnectPeripheral = peripheral
 

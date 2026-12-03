@@ -18,6 +18,7 @@ enum GATTRecoveryTests {
         testConnectionTargetOwnership()
         testCachedPeripheralRediscoveryAfterTimeout()
         testStandbyReconnectKeepsNativeRequestPastTwentySeconds()
+        testHomeReconnectBoundsReachabilityAndRescans()
         testReachableBoundTransportStillHasGATTTimeouts()
         testExplicitRetryCanUseCachedDeviceWithoutAdvertising()
         testSlowDiscoveryDoesNotConsumeNotificationBudget()
@@ -130,6 +131,32 @@ enum GATTRecoveryTests {
               "A different offline target starts by waiting for reachability")
         check(!watchdog.accepts(notifications, peripheralID: id, phase: .enablingNotifications, now: 40),
               "An old device's watchdog cannot act after the target changes")
+    }
+
+    private static func testHomeReconnectBoundsReachabilityAndRescans() {
+        let id = UUID()
+        var watchdog = GATTWatchdogPolicy()
+        let homeWait = watchdog.armBoundReconnect(
+            peripheralID: id, phase: .connecting, hasTransportEvidence: false,
+            limitReachabilityWait: true, now: 0, timeout: 15
+        )!
+        check(!watchdog.accepts(homeWait, peripheralID: id, phase: .connecting, now: 14.9),
+              "Give CoreBluetooth time to connect the requested home device")
+        check(watchdog.accepts(homeWait, peripheralID: id, phase: .connecting, now: 15),
+              "A home request with no BLE callback cannot wait indefinitely")
+
+        var retry = BoundBLEReconnectPolicy()
+        retry.beginUserRetry(fromHome: true)
+        retry.noteConnectionFailure(now: 15)
+        check(retry.requiresRediscovery && !retry.claimScan(now: 16),
+              "Wait briefly for the timed-out native request to release")
+        check(retry.claimScan(now: 17), "A home retry can begin targeted rediscovery after two seconds")
+        retry.noteConnectionFailure(now: 32)
+        check(retry.claimScan(now: 34), "A full empty scan leaves time for one more attempt")
+        retry.noteConnectionFailure(now: 49)
+        check(retry.isExhausted && !retry.claimScan(now: 90), "Repeated failures leave the card available for user retry")
+        retry.reset()
+        check(!retry.isHomeRetry, "A successful or reset session restores passive reconnect behavior")
     }
 
     private static func testExplicitRetryCanUseCachedDeviceWithoutAdvertising() {

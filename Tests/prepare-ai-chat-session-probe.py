@@ -41,8 +41,9 @@ final class AIVoiceChatManager {
 @MainActor
 enum ArkChatService {
     static var nextHistoryPage: VisitLogPage?
+    static var imageReply: CheckedContinuation<ImageChatResult, Error>?
     static func imageChat(jpeg: Data, token: String) async throws -> ImageChatResult {
-        fatalError("Image requests are outside this regression")
+        try await withCheckedThrowingContinuation { imageReply = $0 }
     }
     static func visitLog(page: Int, token: String) async throws -> VisitLogPage {
         guard let nextHistoryPage else { fatalError("Configure the history fixture first") }

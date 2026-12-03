@@ -40,12 +40,18 @@ output += """
     var isFinishingTranslation = false
     var socketReady = true
     var hasRecorded = false
+    var recordingDuration: TimeInterval = 0
     var microphoneStops = 0
     var socketStatus = ""
     var alertMessage: String?
     var speechChunksReceived = 0
-    func stopRecordingOnly() { microphoneStops += 1 }
+    func stopRecordingOnly() {
+        if isRecording { recordingDuration += 1 }
+        isRecording = false
+        microphoneStops += 1
+    }
     func maybeSaveCurrentRecord() {}
+    func saveCurrentRecord(allowPartial: Bool = false) {}
     func stopRecording() { stopRealtimeTranslation() }
 """
 if legacy:
@@ -68,18 +74,24 @@ output += """
     var phoneActive: Bool { phoneRecording || waitingPhoneSocketReady }
     var phoneAutoStopTask: Task<Void, Never>?
     var statusText = ""
+    var lastBackendErrorMessage = ""
+    var glassesStopping = false
+    var latestTranslation = ""
+    var latestTranscript = ""
     var alertMessage: String?
     var microphoneStops = 0
     func cancelSocketReadyTimeout() {}
     func stopPhoneAudio() { microphoneStops += 1 }
     func enterProcessingStatus(reason: String) { statusText = "processing" }
     func settleProcessingStatus(reason: String) { statusText = "settled" }
+    func onError(_ message: String) { alertMessage = message }
     func stopPhone() { stopPhoneRecording() }
 """
 output += "\n".join(block(conversation, marker) for marker in [
     "    func replay(",
     "    private func stopPhoneRecording()",
     "    func onFinished(",
+    "    func onClosed(",
     "    func onGlassesPlaybackStateChanged(",
 ]) + "\n}\n"
 Path(sys.argv[3]).write_text(output, encoding="utf-8")

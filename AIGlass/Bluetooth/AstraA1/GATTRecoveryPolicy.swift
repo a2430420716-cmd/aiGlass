@@ -15,6 +15,7 @@ struct BoundBLEReconnectPolicy {
     static let maxAttempts = 3
     private(set) var failedAttempts = 0
     private(set) var requiresRediscovery = false
+    private(set) var isHomeRetry = false
     private var retryAvailableAt: TimeInterval = 0
     private var scanAvailableAt: TimeInterval = 0
 
@@ -33,20 +34,21 @@ struct BoundBLEReconnectPolicy {
 
     mutating func claimScan(now: TimeInterval) -> Bool {
         guard canRetry(now: now), now >= scanAvailableAt else { return false }
-        scanAvailableAt = now + 30
+        scanAvailableAt = now + (isHomeRetry ? 15 : 30)
         return true
     }
 
     mutating func noteConnectionFailure(now: TimeInterval) {
         if !isExhausted { failedAttempts += 1 }
         requiresRediscovery = true
-        retryAvailableAt = max(retryAvailableAt, now + 30)
+        retryAvailableAt = max(retryAvailableAt, now + (isHomeRetry ? 2 : 30))
     }
 
-    mutating func beginUserRetry() {
+    mutating func beginUserRetry(fromHome: Bool = false) {
         reset()
+        isHomeRetry = fromHome
         // A bound device may not advertise while its Classic audio link is active.
-        // An explicit retry may reuse its UUID; scanning is only a missing-cache fallback.
+        // Try the saved UUID first. A failed connection requires fresh discovery.
     }
 
     mutating func didRediscoverTarget() {
@@ -56,6 +58,7 @@ struct BoundBLEReconnectPolicy {
     mutating func reset() {
         failedAttempts = 0
         requiresRediscovery = false
+        isHomeRetry = false
         retryAvailableAt = 0
         scanAvailableAt = 0
     }
@@ -80,15 +83,16 @@ struct GATTWatchdogPolicy {
     private var generation: UInt64 = 0
 
     /// A queued native reconnect is waiting for reachability, not doing GATT work.
-    /// Once transport is observed, claiming it and all later phases stay bounded.
+    /// Home card requests also bound the wait before transport is observed.
     mutating func armBoundReconnect(
         peripheralID: UUID,
         phase: GATTRecoveryPhase,
         hasTransportEvidence: Bool,
+        limitReachabilityWait: Bool = false,
         now: TimeInterval,
         timeout: TimeInterval
     ) -> GATTWatchdogToken? {
-        guard phase != .connecting || hasTransportEvidence else {
+        guard phase != .connecting || hasTransportEvidence || limitReachabilityWait else {
             cancel()
             return nil
         }

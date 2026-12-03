@@ -82,6 +82,7 @@ final class ConversationTranslationController: ObservableObject {
     private var latestTranslation = ""
     private var lastBackendErrorMessage = ""
     private var awaitingFinalTranslation = false
+    private var retriedServiceStartup = false
 
     private let conversationID = UUID()
     private var glassesStartTask: Task<Void, Never>?
@@ -329,6 +330,7 @@ final class ConversationTranslationController: ObservableObject {
         latestTranscript = ""
         latestTranslation = ""
         lastBackendErrorMessage = ""
+        retriedServiceStartup = false
         currentMessageID = nil
         sourceSegments.removeAll()
         targetSegments.removeAll()
@@ -388,10 +390,10 @@ final class ConversationTranslationController: ObservableObject {
     private func beginPhoneAudioRecord() {
         logRecordingLifecycle("phone microphone start requested")
         guard manager?.markLocalRecordingStarted() == true else {
-            waitingPhoneSocketReady = false
-            phoneRecording = false
-            statusText = L10n.t("正在连接翻译服务…", "Connecting translation service...")
-            print("[ConversationTranslation] phone record start blocked by input gate")
+            manager?.close()
+            if !onConnectionInterrupted() {
+                onError(L10n.t("翻译连接已失效，请重新开始录音", "The translation connection expired. Start recording again."))
+            }
             return
         }
         waitingPhoneSocketReady = false
@@ -1157,12 +1159,31 @@ extension ConversationTranslationController: RealtimeTranslationManager.Callback
         alertMessage = lastBackendErrorMessage
     }
 
+    func onConnectionInterrupted() -> Bool {
+        guard isActive, !retriedServiceStartup, let side = activeSide,
+              (side == .phone && waitingPhoneSocketReady)
+                || (side == .glasses && glassesConnecting && glassesState.shouldSendStart) else { return false }
+        retriedServiceStartup = true
+        statusText = L10n.t("正在重连翻译服务…", "Reconnecting to translation service…")
+        logRecordingLifecycle("retry translation service before microphone start")
+        switch side {
+        case .glasses: connectManager(source: glassesLanguage, target: phoneLanguage)
+        case .phone: connectManager(source: phoneLanguage, target: glassesLanguage)
+        }
+        return true
+    }
+
     func onClosed() {
+        guard isActive else { return }
         if !lastBackendErrorMessage.isEmpty {
             statusText = lastBackendErrorMessage
             return
         }
-        if statusText == L10n.t("正在处理翻译…", "Processing translation…") {
+        if glassesActive || glassesStopping || phoneActive {
+            onError(L10n.t("翻译服务已断开，请重新开始录音", "Translation service disconnected. Start recording again."))
+        } else if awaitingFinalTranslation {
+            onFinished(waitTimedOut: true)
+        } else if statusText == L10n.t("正在处理翻译…", "Processing translation…") {
             settleProcessingStatus(reason: "socket closed")
         } else if !glassesRecording, !phoneRecording, latestTranslation.isEmpty, latestTranscript.isEmpty {
             statusText = L10n.t("点击下方按钮开始录音", "Tap a button below to start recording")

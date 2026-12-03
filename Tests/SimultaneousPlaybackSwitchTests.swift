@@ -44,6 +44,7 @@ import Foundation
         return true
     }
     func markLocalRecordingStopped(reason: String) { recordingStops += 1 }
+    func close() {}
     func finish(waitForTranslation: Bool = false, waitForPlayback: Bool = false) {
         finishRequests.append(waitForTranslation)
         playbackWaitRequests.append(waitForPlayback)
@@ -192,6 +193,12 @@ enum GlassesAudioRouteController {
         phoneTurn.onFinished(waitTimedOut: true)
         expect(!phoneTurn.awaitingFinalTranslation && phoneTurn.statusText.contains("timed out"),
                "Bounded timeout releases the gate and reports missing final audio")
+        phoneTurn.phoneRecording = true
+        phoneTurn.stopPhone()
+        phoneTurn.statusText = "A partial transcript is already visible"
+        phoneTurn.onClosed()
+        expect(!phoneTurn.awaitingFinalTranslation && phoneTurn.statusText.contains("timed out"),
+               "Socket closure releases the next-turn gate even when partial text replaced the processing label")
 
         let cancelled = ConversationPlaybackProbe()
         cancelled.waitingPhoneSocketReady = true
