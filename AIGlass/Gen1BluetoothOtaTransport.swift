@@ -250,7 +250,7 @@ final class Gen1BluetoothOtaTransport: NSObject {
         }
     }
 
-    private func finish(_ result: Result<Void, Error>) {
+    private func finish(_ result: Result<Void, Error>, sendCancel: Bool = true) {
         guard continuation != nil, finishingResult == nil else { return }
         finishingResult = result
         validationTask?.cancel()
@@ -271,7 +271,7 @@ final class Gen1BluetoothOtaTransport: NSObject {
         reconnectReleasePeripheral = nil
         central.stopScan()
         authentication.stopAuthPair()
-        if case .failure = result, authenticated,
+        if sendCancel, case .failure = result, authenticated,
            peripheral?.state == .connected, writeCharacteristic != nil {
             // Retain any in-flight RCSP frame's remaining chunks so the following cancel
             // frame stays parseable. Keep delegate, notifications, and continuation alive
@@ -574,6 +574,17 @@ extension Gen1BluetoothOtaTransport: JLHashHandlerDelegate, JL_OTAManagerDelegat
         if requiresLoaderMode, command == .start, sdk.otaStatus != .force {
             log("RCSP loader recovery rejected otaStatus=\(sdk.otaStatus.rawValue)")
             finish(.failure(TransportError.message("眼镜未处于升级恢复模式，请重新连接眼镜后升级")))
+            return
+        }
+        if command == .start, sdk.otaStatus == .force,
+           let requested = recoveryRecord,
+           let pending = Gen1BluetoothOtaRecoveryStore().record(for: requested.targetID),
+           !pending.matchesSubmittedImage(requested) {
+            log("RCSP new image blocked by device recovery mode pendingVersion=\(pending.version)")
+            finish(.failure(TransportError.message(L10n.t(
+                "眼镜仍处于升级恢复模式，请先恢复上次蓝牙升级",
+                "The glasses are still in recovery mode. Resume the previous Bluetooth update first"
+            ))), sendCancel: false)
             return
         }
         cancelReconnectAttempt()

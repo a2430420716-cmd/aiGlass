@@ -17,7 +17,7 @@ struct SimultaneousTranslationView: View {
         VStack(spacing: 0) {
             navigationBar
             languagePanel
-            if controller.isConnecting {
+            if controller.isConnecting || controller.isFinishingTranslation {
                 HStack(spacing: 8) {
                     ProgressView()
                     Text(controller.socketStatus)
@@ -278,6 +278,7 @@ struct SimultaneousTranslationView: View {
                         }
                     }
                     .buttonStyle(.plain)
+                    .disabled(controller.isFinishingTranslation)
                     .accessibilityLabel(controller.isConnecting ? L10n.t("取消连接", "Cancel connection") : (controller.isRecording ? L10n.t("停止录音", "Stop recording") : L10n.t("开始录音", "Start recording")))
                     .padding(.bottom, 38)
                 }

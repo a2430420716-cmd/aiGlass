@@ -8,13 +8,14 @@ struct DeviceOtaUpgradeDetailView: View {
     @EnvironmentObject private var authSession: AuthSession
 
     let kind: OtaUpgradeKind
-    let offer: DeviceFirmwareUpdateCoordinator.UpdateOffer
+    let initialOffer: DeviceFirmwareUpdateCoordinator.UpdateOffer
 
     @ObservedObject private var ble: AstraA1BleManager
 
     @State private var fileSizeText: String?
     @State private var batteryAlertMessage: String?
     @State private var entryGeneration: DeviceGeneration
+    @State private var recoveryOffer: DeviceFirmwareUpdateCoordinator.UpdateOffer?
     @State private var gen1WifiSSID = ""
     @State private var gen1WifiPassword = ""
     @State private var hasEditedGen1WifiSSID = false
@@ -22,10 +23,12 @@ struct DeviceOtaUpgradeDetailView: View {
 
     init(kind: OtaUpgradeKind, offer: DeviceFirmwareUpdateCoordinator.UpdateOffer, ble: AstraA1BleManager) {
         self.kind = kind
-        self.offer = offer
+        self.initialOffer = offer
         _ble = ObservedObject(wrappedValue: ble)
         _entryGeneration = State(initialValue: offer.isGen1BluetoothRecovery ? .gen1G5K61 : ble.deviceGeneration)
     }
+
+    private var offer: DeviceFirmwareUpdateCoordinator.UpdateOffer { recoveryOffer ?? initialOffer }
 
     private var needsGen1Wifi: Bool {
         entryGeneration == .gen1G5K61 && kind == .firmware
@@ -470,7 +473,7 @@ struct DeviceOtaUpgradeDetailView: View {
                     }
                     if failureMessage != nil, let record = loaderRecoveryRecord {
                         Button(L10n.t("恢复蓝牙升级", "Recover Bluetooth Update")) {
-                            otaManager.startGen1BluetoothRecovery(record: record, ble: ble, importManager: importManager)
+                            startLoaderRecovery(record)
                         }
                         .buttonStyle(.borderedProminent)
                         .tint(AppTheme.primaryText)
@@ -488,10 +491,23 @@ struct DeviceOtaUpgradeDetailView: View {
         }
     }
 
+    private func startLoaderRecovery(_ record: Gen1BluetoothOtaRecoveryStore.Record) {
+        otaManager.startGen1BluetoothRecovery(record: record, ble: ble, importManager: importManager)
+        guard otaManager.activeTargetID == record.targetID,
+              otaManager.activeTargetVersion == record.version,
+              offer.serverInfo.version != record.version else { return }
+        recoveryOffer = DeviceFirmwareUpdateCoordinator.UpdateOffer(
+            serialNumber: record.targetID.uuidString, currentVersion: offer.currentVersion,
+            serverInfo: DeviceOTAInfo(version: record.version, downloadURL: record.downloadURL, content: record.content),
+            isGen1BluetoothRecovery: true
+        )
+        fileSizeText = nil
+    }
+
     private func startUpgrade() {
         guard !otaManager.isUpgrading else { return }
         if !isOfferDeviceAvailable, let record = loaderRecoveryRecord {
-            otaManager.startGen1BluetoothRecovery(record: record, ble: ble, importManager: importManager)
+            startLoaderRecovery(record)
             return
         }
         guard isOfferDeviceAvailable else {

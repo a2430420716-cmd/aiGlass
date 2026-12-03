@@ -26,6 +26,7 @@ final class PairingCoordinator: ObservableObject {
     @Published private(set) var userConfirmedPairingDevice = false
     /// 配对列表点选后的即时提示（如设备已绑定）。
     @Published var pairingAlertMessage: String?
+    @Published private(set) var pairingSearchNotice: String?
     /// 绑定成功但经典蓝牙（A2DP/AVRCP）未连上时的引导提示。
     @Published var classicAudioTipMessage: String?
     @Published private(set) var isWaitingForUnpairFactoryReset = false
@@ -41,8 +42,7 @@ final class PairingCoordinator: ObservableObject {
     private var deviceCardsObservation: AnyCancellable?
     private var hasStartedBind = false
     private var pairingAttempt = PairingAttemptState()
-    private var deviceIdentityTimeout: DispatchWorkItem?
-    private var pendingPairingFailureMessage: String?
+    private var deviceIdentityTimeout: Task<Void, Never>?
     private var isUnpairRequestInProgress = false
     private var isSearchingSheetPresented = false
     private var pendingSuccessfulPairingReturn: Int?
@@ -102,6 +102,11 @@ final class PairingCoordinator: ObservableObject {
                     message = nil
                 }
                 guard let message else { return }
+                guard self.astraA1BleManager.connectionState == state else { return }
+                if case .failed = state, self.pairingAttempt.phase == .waitingForIdentity {
+                    self.retryPairingSearch(message: message)
+                    return
+                }
                 self.cancelPairingAttempt()
                 self.isBindingDevice = false
                 self.hasStartedBind = false
@@ -305,6 +310,12 @@ final class PairingCoordinator: ObservableObject {
             if case .bluetoothUnavailable(let message) = astraA1BleManager.connectionState {
                 return message
             }
+            if astraA1BleManager.pairingScanWaitedForCandidates, discoveredPairingDevices.isEmpty {
+                return L10n.t(
+                    "暂未找到设备，请确认眼镜已进入配对模式，App 会继续搜索。",
+                    "No device found yet. Make sure the glasses are in pairing mode. The app will keep searching."
+                )
+            }
             return L10n.t("正在搜索设备", "Searching for devices…")
         case .none:
             return L10n.t("正在搜索设备", "Searching for devices…")
@@ -339,12 +350,6 @@ final class PairingCoordinator: ObservableObject {
         }
         // 用户点「配对」后的程序化关闭：BLE 流程继续，不能当成取消。
         if userConfirmedPairingDevice { return }
-        // 等 sheet 完全退出再交给 HomeView 弹提示，避免 alert 被 sheet 遮住。
-        if let message = pendingPairingFailureMessage {
-            pendingPairingFailureMessage = nil
-            pairingAlertMessage = message
-            return
-        }
         cancelPairingAttempt()
         stopActivePairingIfNeeded()
         isBindingDevice = false
@@ -751,46 +756,54 @@ final class PairingCoordinator: ObservableObject {
         checkClassicAudioConnectedAfterPairing()
     }
 
-    /// Match Android's 60-second device-info deadline after the user selects a device.
+    /// Bound the BLE setup separately from the full 60-second pairing wait.
     private func startDeviceIdentityTimeout(peripheralID: UUID) {
         cancelDeviceIdentityTimeout()
-        pendingPairingFailureMessage = nil
+        pairingSearchNotice = nil
         let token = pairingAttempt.begin(peripheralID: peripheralID)
-        let timeout = DispatchWorkItem { [weak self] in
-            guard let self, self.pairingAttempt.expireIdentityWait(token: token) else { return }
-            self.deviceIdentityTimeout = nil
-            self.userConfirmedPairingDevice = false
-            self.isBindingDevice = false
-            self.hasStartedBind = false
-            let message = L10n.t(
-                "配对失败：未能读取完整设备信息，请重新搜索并配对。",
-                "Pairing failed: Could not read complete device information. Search and pair again."
-            )
-            self.bindStatusMessage = message
-            DebugLogStore.logConnect("pairing identity timeout", detail: "timeout=60s peripheral=\(peripheralID.uuidString) ready=\(self.astraA1BleManager.isReady) hasCompleteIdentity=\(self.astraA1BleManager.isDeviceInfoReady); attempt invalidated, late identity cannot bind")
-
-            // A stale deadline must never disconnect another or already-bound device.
-            let currentID = self.astraA1BleManager.deviceBluetoothIdentifier
-            let savedID = self.astraA1BleManager.savedPeripheralUUIDString
-            let stillTargetsAttempt = currentID == peripheralID.uuidString
-                || (currentID == nil && savedID == peripheralID.uuidString)
-            if stillTargetsAttempt,
-               !self.isPeripheralAlreadyBound(peripheralID) {
-                // READY saves this temporary target before server binding. Clear it
-                // so restoring an older binding cannot reconnect the timed-out target.
-                self.astraA1BleManager.disconnectAndClearSession()
+        deviceIdentityTimeout = Task { @MainActor [weak self] in
+            do {
+                try await Task.sleep(nanoseconds: 30_000_000_000)
+                guard !Task.isCancelled, let self, self.pairingAttempt.isCurrent(token) else { return }
+                if self.astraA1BleManager.isReady {
+                    try await Task.sleep(nanoseconds: 30_000_000_000)
+                }
+                guard !Task.isCancelled, self.pairingAttempt.expireIdentityWait(token: token) else { return }
+                let state = self.astraA1BleManager.connectionState
+                let message: String
+                switch state {
+                case .ready:
+                    message = L10n.t("读取设备信息超时，正在重新搜索。", "Reading device information timed out. Searching again.")
+                case .discoveringServices, .enablingNotifications:
+                    message = L10n.t("蓝牙通信初始化超时，正在重新搜索。", "Bluetooth setup timed out. Searching again.")
+                default:
+                    message = L10n.t("连接眼镜超时，正在重新搜索。", "Connecting to the glasses timed out. Searching again.")
+                }
+                DebugLogStore.logConnect(
+                    "pairing setup timeout",
+                    detail: "target=\(peripheralID.uuidString) state=\(state) hasCompleteIdentity=\(self.astraA1BleManager.isDeviceInfoReady)"
+                )
+                self.retryPairingSearch(message: message)
+            } catch {
+                return
             }
-            if self.showSearchingSheet {
-                self.pendingPairingFailureMessage = message
-                self.showSearchingSheet = false
-            } else {
-                self.pairingAlertMessage = message
-            }
-            self.restoreBoundDeviceConnection()
         }
-        deviceIdentityTimeout = timeout
-        DebugLogStore.logConnect("pairing identity wait started", detail: "timeout=60s peripheral=\(peripheralID.uuidString) attempt=\(token)")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 60, execute: timeout)
+        DebugLogStore.logConnect("pairing identity wait started", detail: "setupTimeout=30s totalTimeout=60s peripheral=\(peripheralID.uuidString) attempt=\(token)")
+    }
+
+    private func retryPairingSearch(message: String) {
+        stopActivePairingIfNeeded()
+        if showSearchingSheet {
+            startPairing()
+            pairingSearchNotice = message
+        } else {
+            cancelPairingAttempt()
+            isBindingDevice = false
+            hasStartedBind = false
+            bindStatusMessage = nil
+            pairingAlertMessage = message
+            restoreBoundDeviceConnection()
+        }
     }
 
     private func cancelDeviceIdentityTimeout() {
@@ -805,7 +818,7 @@ final class PairingCoordinator: ObservableObject {
         }
         cancelDeviceIdentityTimeout()
         pairingAttempt.cancel()
-        pendingPairingFailureMessage = nil
+        pairingSearchNotice = nil
         userConfirmedPairingDevice = false
     }
 

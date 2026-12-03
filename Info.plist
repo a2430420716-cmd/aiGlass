@@ -9,6 +9,8 @@
 	</array>
 	<key>AIGlassDiagnosticsEnabled</key>
 	<string>$(AIGlassDiagnosticsEnabled)</string>
+	<key>AppStoreAppID</key>
+	<string>6804575409</string>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>

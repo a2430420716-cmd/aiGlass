@@ -73,6 +73,7 @@ enum AIChatSessionTests {
         check(textRows == ["user:今天上海的天气怎么样", "ai:上海多云"],
               "History keeps user/AI roles, chronological order and command filtering")
         try await testHistoryReconciliation()
+        try await testImageHistoryReconciliation()
         print("AI chat session: \(assertions) assertions passed")
     }
 
@@ -90,6 +91,82 @@ enum AIChatSessionTests {
         formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
         return ["id": id, "type": type, "con_type": 1,
                 "content": text, "create_time": formatter.string(from: date)]
+    }
+
+    private static var imageCount: Int {
+        session.messages.filter { item in
+            switch item.kind {
+            case .userImage, .userRemoteImage: return true
+            default: return false
+            }
+        }.count
+    }
+
+    private static func waitUntil(_ condition: () -> Bool) async {
+        for _ in 0..<1000 {
+            if condition() { return }
+            await Task.yield()
+        }
+        preconditionFailure("The fixture did not reach the expected state")
+    }
+
+    private static func testImageHistoryReconciliation() async throws {
+        let token = "local-image-fixture-only"
+        let answer = "这是一个杯子。"
+        let reply = try response(#"{"text":"这是一个杯子。"}"#)
+
+        func startImage() {
+            session.beginImageRecognitionCapture()
+            session.completeImageRecognition(jpeg: Data([0xff, 0xd8, 0xff, 0xd9]), token: token)
+        }
+
+        func historyPair(imageID: Int, at date: Date) -> [[String: Any]] {
+            var image = row(imageID, type: 1, text: "", date: date)
+            image["con_type"] = 2
+            image["url"] = "https://example.invalid/\(imageID).jpg"
+            return [row(imageID + 1, type: 2, text: answer, date: date), image]
+        }
+
+        func finishImage() {
+            let continuation = ArkChatService.imageReply
+            ArkChatService.imageReply = nil
+            continuation?.resume(returning: reply)
+        }
+
+        session.clear()
+        try setHistory([])
+        await session.refreshHistoryOnEnter(token: token)
+        startImage()
+        await waitUntil { ArkChatService.imageReply != nil }
+        let firstPair = historyPair(imageID: 7217, at: Date())
+        try setHistory(firstPair)
+        var refreshStarted = false
+        let historyRefresh = Task {
+            refreshStarted = true
+            await session.refreshHistoryOnEnter(token: token)
+        }
+        await waitUntil { refreshStarted }
+        check(imageCount == 1 && !textRows.contains("ai:\(answer)"),
+              "History ready during the upload must keep just the local image and pending reply")
+        finishImage()
+        await historyRefresh.value
+        check(imageCount == 1 && textRows == ["ai:\(answer)"],
+              "A history refresh overlapping the upload must display one image and one answer")
+
+        startImage()
+        await waitUntil { ArkChatService.imageReply != nil }
+        let secondPair = historyPair(imageID: 7219, at: Date())
+        finishImage()
+        await waitUntil { textRows == ["ai:\(answer)", "ai:\(answer)"] }
+        await session.refreshHistoryOnEnter(token: token)
+        check(imageCount == 2 && textRows == ["ai:\(answer)", "ai:\(answer)"],
+              "Old history IDs must not consume a second image that gets the same answer")
+        try setHistory(secondPair + firstPair)
+        await session.refreshHistoryOnEnter(token: token)
+        check(imageCount == 2 && textRows == ["ai:\(answer)", "ai:\(answer)"],
+              "Each of two genuine captures must reconcile with its own history pair")
+        check(session.messages.filter { if case .userRemoteImage = $0.kind { return true }; return false }.count == 2,
+              "Local images must be replaced when both server pairs are available")
     }
 
     private static func testHistoryReconciliation() async throws {

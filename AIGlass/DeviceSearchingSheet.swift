@@ -5,6 +5,7 @@ struct DeviceSearchingSheet: View {
     let loadingText: String
     let isConnecting: Bool
     let isBinding: Bool
+    var notice: String? = nil
     let onPair: (UUID) -> Void
     let onCancel: () -> Void
 
@@ -21,11 +22,12 @@ struct DeviceSearchingSheet: View {
     }
 
     private var sheetHeight: CGFloat {
+        let noticeHeight: CGFloat = notice == nil ? 0 : 52
         if showsDeviceList {
             // 标题约 44pt，底部按钮区域 74pt；不再额外预留空白。
-            return 118 + deviceListHeight
+            return 118 + deviceListHeight + noticeHeight
         }
-        return 250
+        return 250 + noticeHeight
     }
 
     var body: some View {
@@ -36,6 +38,15 @@ struct DeviceSearchingSheet: View {
                 .frame(maxWidth: .infinity)
                 .padding(.top, 12)
                 .padding(.bottom, 10)
+
+            if let notice {
+                Text(notice)
+                    .font(AppTheme.notoSansSC(size: 13, weight: .regular))
+                    .foregroundStyle(AppTheme.secondaryText)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, 8)
+            }
 
             if showsDeviceList {
                 deviceList

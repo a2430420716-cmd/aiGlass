@@ -291,6 +291,7 @@ struct MainTabView: View {
               promptedGen1RecoveryTarget != offer.serialNumber,
               deviceUpgradeSheet == nil, !bluetoothOtaUpgradeManager.isUpgrading else { return }
         deviceUpdatePrompt = nil
+        didShowDeviceUpdateThisSession = false
         promptedGen1RecoveryTarget = offer.serialNumber
         showsGen1RecoveryPrompt = true
         DebugLogStore.logBLEEvent("Gen1 Bluetooth OTA recovery prompt", detail: "target=\(offer.serialNumber) targetVersion=\(offer.serverInfo.version) fresh_version_not_required")

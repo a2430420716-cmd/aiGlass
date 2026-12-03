@@ -86,7 +86,25 @@ final class DeviceFirmwareUpdateCoordinator: ObservableObject {
            (record.permitsLoaderRecovery(savedID: identifier, accountID: ble.gen1ImportAccount(for: identifier))
             || (ble.isDeviceAvailable && ble.deviceGeneration == .gen1G5K61
                 && ble.deviceBluetoothIdentifier == identifier.uuidString)) {
-            // A newer publication must not replace a partially submitted image.
+            // Advertise a newer package only after reading the normal BLE version.
+            // The transport still checks the SDK mode before submitting the image.
+            if ble.isDeviceAvailable, ble.deviceGeneration == .gen1G5K61,
+               ble.deviceBluetoothIdentifier == identifier.uuidString {
+                guard !ble.isQueryingDeviceVersionsAndStorage, !ble.isQueryingAboutDeviceInfo else { return }
+                if !ble.deviceVersionQueryFailed,
+                   let currentVersion = ble.deviceVersion2800?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   let userInfo = authSession.userInfo {
+                    let sn = ble.deviceSN?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    let keys = [sn, identifier.uuidString].filter { !$0.isEmpty }
+                    if let serverInfo = lookupOTA(userInfo.bluetoothBySerialNumber, keys: keys),
+                       FirmwareVersionComparator.isServerVersionNewer(serverInfo.version, than: record.version),
+                       let offer = makeOffer(serialNumber: identifier.uuidString, currentVersion: currentVersion, serverInfo: serverInfo) {
+                        bluetoothUpdate = offer
+                        firmwareUpdate = nil
+                        return
+                    }
+                }
+            }
             let recoveryInfo = DeviceOTAInfo(version: record.version, downloadURL: record.downloadURL, content: record.content)
             bluetoothUpdate = UpdateOffer(
                 serialNumber: identifier.uuidString,
