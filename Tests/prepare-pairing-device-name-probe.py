@@ -76,6 +76,7 @@ final class PairingNameScanProbe {
 final class PairingConnectionProbe {
     var connectionState: AstraA1ConnectionState = .scanning
     var statusMessage = ""
+    var pairingScanWaitedForCandidates = false
     var discoveredPairingDevices: [DiscoveredBLEDevice] = []
     var selectedIDs: [UUID] = []
     func pairWithDiscoveredDevice(id: UUID) -> Bool { selectedIDs.append(id); return true }

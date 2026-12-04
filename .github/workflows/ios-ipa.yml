@@ -1,9 +1,18 @@
 name: iOS IPA
 
 on:
-  push:
-    branches:
-      - packaging/build-194-push
+  workflow_dispatch:
+    inputs:
+      export_method:
+        description: 安装方式（测试手机必须包含在描述文件中）
+        required: true
+        default: release-testing
+        type: choice
+        options:
+          - release-testing
+          - debugging
+          - app-store-connect
+          - enterprise
 
 permissions:
   contents: read
@@ -13,15 +22,15 @@ jobs:
     runs-on: xcode-27
     timeout-minutes: 60
     env:
-      EXPORT_METHOD: debugging
+      EXPORT_METHOD: ${{ inputs.export_method }}
       DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
     steps:
       - uses: actions/checkout@v4
       - name: 检查签名配置
         env:
-          IOS_CERTIFICATE_BASE64: ${{ secrets.IOS_TEST_CERTIFICATE_BASE64 || secrets.IOS_CERTIFICATE_BASE64 }}
-          IOS_CERTIFICATE_PASSWORD: ${{ secrets.IOS_TEST_CERTIFICATE_PASSWORD || secrets.IOS_CERTIFICATE_PASSWORD }}
-          IOS_PROFILE_BASE64: ${{ secrets.IOS_TEST_PROFILE_BASE64 || secrets.IOS_PROFILE_BASE64 }}
+          IOS_CERTIFICATE_BASE64: ${{ inputs.export_method == 'app-store-connect' && secrets.IOS_STORE_CERTIFICATE_BASE64 || inputs.export_method == 'debugging' && secrets.IOS_TEST_CERTIFICATE_BASE64 || secrets.IOS_CERTIFICATE_BASE64 }}
+          IOS_CERTIFICATE_PASSWORD: ${{ inputs.export_method == 'app-store-connect' && secrets.IOS_STORE_CERTIFICATE_PASSWORD || inputs.export_method == 'debugging' && secrets.IOS_TEST_CERTIFICATE_PASSWORD || secrets.IOS_CERTIFICATE_PASSWORD }}
+          IOS_PROFILE_BASE64: ${{ inputs.export_method == 'app-store-connect' && secrets.IOS_STORE_PROFILE_BASE64 || inputs.export_method == 'debugging' && secrets.IOS_TEST_PROFILE_BASE64 || secrets.IOS_PROFILE_BASE64 }}
         run: |
           test -n "$IOS_CERTIFICATE_BASE64" || { echo '缺少 IOS_CERTIFICATE_BASE64'; exit 1; }
           test -n "$IOS_PROFILE_BASE64" || { echo '缺少 IOS_PROFILE_BASE64'; exit 1; }
@@ -118,14 +127,14 @@ jobs:
           bash Tests/run-gen1-firmware-session-tests.sh
       - name: 签名、归档、导出 IPA
         env:
-          IOS_CERTIFICATE_BASE64: ${{ secrets.IOS_TEST_CERTIFICATE_BASE64 || secrets.IOS_CERTIFICATE_BASE64 }}
-          IOS_CERTIFICATE_PASSWORD: ${{ secrets.IOS_TEST_CERTIFICATE_PASSWORD || secrets.IOS_CERTIFICATE_PASSWORD }}
-          IOS_PROFILE_BASE64: ${{ secrets.IOS_TEST_PROFILE_BASE64 || secrets.IOS_PROFILE_BASE64 }}
+          IOS_CERTIFICATE_BASE64: ${{ inputs.export_method == 'app-store-connect' && secrets.IOS_STORE_CERTIFICATE_BASE64 || inputs.export_method == 'debugging' && secrets.IOS_TEST_CERTIFICATE_BASE64 || secrets.IOS_CERTIFICATE_BASE64 }}
+          IOS_CERTIFICATE_PASSWORD: ${{ inputs.export_method == 'app-store-connect' && secrets.IOS_STORE_CERTIFICATE_PASSWORD || inputs.export_method == 'debugging' && secrets.IOS_TEST_CERTIFICATE_PASSWORD || secrets.IOS_CERTIFICATE_PASSWORD }}
+          IOS_PROFILE_BASE64: ${{ inputs.export_method == 'app-store-connect' && secrets.IOS_STORE_PROFILE_BASE64 || inputs.export_method == 'debugging' && secrets.IOS_TEST_PROFILE_BASE64 || secrets.IOS_PROFILE_BASE64 }}
         run: bash scripts/build-ios-ipa.sh
       - name: 上传安装包
         uses: actions/upload-artifact@v4
         with:
-          name: AIGlass-1.1.7-194-debugging
+          name: AIGlass-1.1.8-195-${{ inputs.export_method }}
           path: build/ipa/*.ipa
           if-no-files-found: error
           retention-days: 7
