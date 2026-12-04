@@ -477,8 +477,8 @@ enum AstraA1BleProtocol {
                 )
             case .shuttingDown:
                 return L10n.t(
-                    "设备正在关机，请稍后再试",
-                    "The device is shutting down. Try again later."
+                    "设备尚未就绪，请稍后再试",
+                    "Device not ready. Please try again later"
                 )
             case .unknown:
                 return L10n.t(
