@@ -1243,9 +1243,16 @@ private struct DeviceCarouselSection: View {
     }
 
     private var carousel: some View {
+        GeometryReader { geometry in
+            carousel(pageWidth: geometry.size.width)
+        }
+        .frame(height: HomeLayout.deviceCardHeight)
+    }
+
+    private func carousel(pageWidth: CGFloat) -> some View {
         ScrollViewReader { proxy in
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 12) {
+                HStack(spacing: 0) {
                     ForEach(Array(devices.enumerated()), id: \.element.id) { index, device in
                         DeviceCardView(
                             device: device,
@@ -1258,16 +1265,17 @@ private struct DeviceCarouselSection: View {
                             onReconnectTap: { onReconnectDevice(device, "home-card-tap") }
                         )
                         .frame(
-                            width: HomeLayout.deviceCardWidth,
+                            width: max(0, pageWidth - HomeLayout.horizontalMargin * 2),
                             height: HomeLayout.deviceCardHeight
                         )
+                        // 每个滚动目标占满可视宽度，卡片内缩后左右留白相等。
+                        .frame(width: pageWidth)
                         .id(index)
                     }
                 }
                 .compatibleScrollTargetLayout()
-                .padding(.horizontal, HomeLayout.horizontalMargin)
             }
-            .compatibleScrollTargetBehaviorViewAligned()
+            .compatibleScrollTargetBehaviorPaging()
             .compatibleScrollActivity { scrollInProgress = $0 }
             .simultaneousGesture(DragGesture().updating($dragInProgress) { _, active, _ in
                 active = true
@@ -1276,17 +1284,16 @@ private struct DeviceCarouselSection: View {
                 scrollSelection.beginUserScroll()
             }.onEnded { value in
                 if #available(iOS 17.0, *) { return }
-                guard !devices.isEmpty else { return }
+                guard !devices.isEmpty, pageWidth > 0 else { return }
                 // iOS 15/16 lack scrollPosition; settle on the selected card explicitly.
-                let stride = HomeLayout.deviceCardWidth + 12
-                let offset = Int((-value.predictedEndTranslation.width / stride).rounded())
+                let offset = Int((-value.predictedEndTranslation.width / pageWidth).rounded())
                 let index = min(max(selectedDeviceIndex + offset, 0), devices.count - 1)
                 guard scrollSelection.receiveVisibleIndex(index, cardOrder: cards.map(\.id)) != nil else { return }
                 selectedDeviceIndex = index
                 proxy.scrollTo(selectedDeviceIndex, anchor: .center)
             })
             .compatibleScrollPosition(id: Binding(
-                get: { scrollSelection.index },
+                get: { scrollSelection.index ?? selectedDeviceIndex },
                 set: { newValue in
                     if let index = scrollSelection.receiveVisibleIndex(newValue, cardOrder: cards.map(\.id)) {
                         selectedDeviceIndex = index
@@ -1296,7 +1303,6 @@ private struct DeviceCarouselSection: View {
                     }
                 }
             ))
-            .frame(height: HomeLayout.deviceCardHeight)
             .onAppear {
                 scrollSelection.synchronize(to: selectedDeviceIndex, cardOrder: cards.map(\.id))
                 proxy.scrollTo(selectedDeviceIndex, anchor: .center)
@@ -1308,6 +1314,10 @@ private struct DeviceCarouselSection: View {
                 }
             }
             .onChangeCompat(of: cards.map(\.id)) { _ in
+                scrollSelection.synchronize(to: selectedDeviceIndex, cardOrder: cards.map(\.id))
+                proxy.scrollTo(selectedDeviceIndex, anchor: .center)
+            }
+            .onChangeCompat(of: pageWidth) { _ in
                 scrollSelection.synchronize(to: selectedDeviceIndex, cardOrder: cards.map(\.id))
                 proxy.scrollTo(selectedDeviceIndex, anchor: .center)
             }

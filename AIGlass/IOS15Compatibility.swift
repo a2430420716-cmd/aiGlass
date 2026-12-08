@@ -253,9 +253,9 @@ extension View {
     }
 
     @ViewBuilder
-    func compatibleScrollTargetBehaviorViewAligned() -> some View {
+    func compatibleScrollTargetBehaviorPaging() -> some View {
         if #available(iOS 17.0, *) {
-            scrollTargetBehavior(.viewAligned)
+            scrollTargetBehavior(.paging)
         } else {
             self
         }
@@ -264,7 +264,7 @@ extension View {
     @ViewBuilder
     func compatibleScrollPosition(id: Binding<Int?>) -> some View {
         if #available(iOS 17.0, *) {
-            scrollPosition(id: id)
+            scrollPosition(id: id, anchor: .center)
         } else {
             self
         }

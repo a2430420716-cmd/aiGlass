@@ -19,7 +19,6 @@ enum HomeLayout {
         max(UIScreen.main.bounds.width - horizontalMargin * 2, 280)
     }
 
-    static var deviceCardWidth: CGFloat { contentWidth }
     static let deviceCardHeight: CGFloat = 200
     static var volumeCardWidth: CGFloat { contentWidth }
     static let volumeCardHeight: CGFloat = 90
