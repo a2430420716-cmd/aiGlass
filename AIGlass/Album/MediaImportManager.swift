@@ -232,6 +232,10 @@ final class MediaImportManager: ObservableObject {
     private var manualWifiRestartID: UUID?
     private var restartGen1ImportAfterCleanup = false
 
+    private var photoImportNotReadyMessage: String {
+        L10n.t("设备尚未就绪，请稍后再试", "Device not ready. Please try again later")
+    }
+
     func retryManualWifiJoin(id: UUID) {
         guard manualWifiJoin?.id == id, !manualWifiHotspotMayBeOff else { return }
         manualWifiRetryID = id
@@ -427,6 +431,10 @@ final class MediaImportManager: ObservableObject {
         }
         guard ble.isDeviceAvailable else {
             state = .failed(L10n.t("当前没有可用设备，请先连接已绑定的眼镜", "No available device. Connect your bound glasses first"))
+            return
+        }
+        guard !ble.isPhotoPendingForAlbumImport else {
+            state = .failed(photoImportNotReadyMessage)
             return
         }
         if ble.deviceGeneration == .gen1G5K61 {
@@ -661,9 +669,14 @@ final class MediaImportManager: ObservableObject {
             )
         } catch {
             let failedStage = String(describing: state)
-            let message = backgroundExecution.didExpire
-                ? L10n.t("后台导入已中断，请保持 App 在前台后重新导入，未完成的文件仍保留在眼镜中。", "Background import was interrupted. Keep the app open and import again. Unfinished files remain on the glasses.")
-                : error.localizedDescription
+            let message: String
+            if backgroundExecution.didExpire {
+                message = L10n.t("后台导入已中断，请保持 App 在前台后重新导入，未完成的文件仍保留在眼镜中。", "Background import was interrupted. Keep the app open and import again. Unfinished files remain on the glasses.")
+            } else if case .openWifiRejected? = error as? AstraA1BleManager.ImportBLEError, ble.isPhotoPendingForAlbumImport {
+                message = photoImportNotReadyMessage
+            } else {
+                message = error.localizedDescription
+            }
             state = .failed(message)
             print("\(logTag) FAILED: \(error.localizedDescription)")
             let nsError = error as NSError

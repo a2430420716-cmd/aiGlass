@@ -576,7 +576,9 @@ struct HomeView: View {
     private func toggleVideoRecording() {
         guard requireConnectedDevice() else { return }
         guard !isAnyDeviceFileImportActive else {
-            showMediaActionToast(L10n.t("正在导入文件，请稍后再试", "Import in progress, try again later"))
+            if let message = AstraA1BleProtocol.DeviceRuntimeStatus.fileImporting.videoStartConflictMessage() {
+                showMediaActionToast(message)
+            }
             return
         }
         ble.toggleVideoRecordingFromHome()

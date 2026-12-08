@@ -1,3 +1,4 @@
+import CallKit
 import Combine
 import CoreBluetooth
 import Foundation
@@ -3538,6 +3539,10 @@ final class AstraA1BleManager: NSObject, ObservableObject {
     private var homePhotoConfirmationTimedOut = false
     private var homePhotoBaselineCount = 0
 
+    var isPhotoPendingForAlbumImport: Bool {
+        isTakingPhoto || (photoCompleted && homePhotoAttemptID != nil && pendingImportFileCount <= homePhotoBaselineCount)
+    }
+
     private func logPhotoCapture(_ event: String, detail: String = "") {
         DebugLogStore.logBLEEvent("Photo capture \(event)", detail: "attempt=\(homePhotoAttemptID?.uuidString ?? "none") target=\(deviceBluetoothIdentifier ?? "none") generation=\(deviceGeneration) runtime=\(deviceRuntimeStatus.name) pending=\(isTakingPhoto) observedTaking=\(homePhotoObservedTaking) baselineCount=\(homePhotoBaselineCount) currentCount=\(pendingImportFileCount) \(detail)")
     }
@@ -3581,12 +3586,18 @@ final class AstraA1BleManager: NSObject, ObservableObject {
         }
     }
 
+    private lazy var systemCallObserver = CXCallObserver()
+
+    private var hasActiveSystemCall: Bool {
+        systemCallObserver.calls.contains { $0.hasConnected && !$0.hasEnded }
+    }
+
     private func startVideoRecordingFromHome() {
-        guard ensureMediaActionAllowed(busy: isVideoStarting || isVideoStopping || videoCompleted) else { return }
-        guard isDeviceRuntimeIdle else {
-            mediaActionAlertMessage = deviceRuntimeStatus.busyMessage
+        if let message = deviceRuntimeStatus.videoStartConflictMessage(isCallActive: hasActiveSystemCall) {
+            mediaActionToastMessage = message
             return
         }
+        guard ensureMediaActionAllowed(busy: isVideoStarting || isVideoStopping || videoCompleted) else { return }
         homePhotoNewFileQueryWorkItem?.cancel()
         homePhotoNewFileQueryWorkItem = nil
         if deviceGeneration == .gen1G5K61 {
@@ -3725,7 +3736,7 @@ final class AstraA1BleManager: NSObject, ObservableObject {
         if wasVideoStarting, current == .videoRecording {
             mediaActionToastMessage = L10n.t("眼镜开始录像，请从相册中导入", "Recording has started. \nPlease import the video from your gallery.")
         } else if wasVideoStarting, !isVideoStarting, !isVideoRecording {
-            mediaActionToastMessage = current.busyMessage
+            mediaActionToastMessage = current.videoStartConflictMessage(isCallActive: hasActiveSystemCall)
         }
         if current == .videoRecording || previous == .videoRecording || videoFinished {
             logVideoCapture("device-status", detail: "previous=\(previous.name) current=\(current.name) completionAllowed=\(allowsVideoCompletion)")
@@ -3825,14 +3836,17 @@ final class AstraA1BleManager: NSObject, ObservableObject {
             }
 
         case .startVideo:
+            if response.result != .accepted,
+               let message = response.currentStatus.videoStartConflictMessage(isCallActive: hasActiveSystemCall) {
+                mediaActionToastMessage = message
+                break
+            }
             switch response.result {
             case .accepted:
                 print("\(logTag) startvideo ACCEPTED status=\(response.currentStatus.name)")
                 cancelMediaCompletionFallback()
-            case .busy:
-                mediaActionAlertMessage = response.currentStatus.busyMessage
-            case .invalidState:
-                mediaActionAlertMessage = L10n.t("当前状态不允许开始录像", "Can't start video in current state")
+            case .busy, .invalidState:
+                mediaActionAlertMessage = L10n.t("设备当前状态不允许开始录像，请稍后再试", "Recording is unavailable in the current device state. Please try again later.")
             case .failed:
                 mediaActionAlertMessage = L10n.t("开始录像失败，请重试", "Failed to start video. Try again.")
             }
@@ -3895,7 +3909,7 @@ final class AstraA1BleManager: NSObject, ObservableObject {
             self.isVideoStarting = false
             self.cancelHomeVideoStartConfirmation()
             self.logVideoCapture("start-unconfirmed", detail: "elapsed=8s recordingConfirmed=false noAutomaticStop=true noAutomaticResend=true")
-            self.mediaActionAlertMessage = L10n.t(
+            self.mediaActionAlertMessage = self.deviceRuntimeStatus.videoStartConflictMessage(isCallActive: self.hasActiveSystemCall) ?? L10n.t(
                 "未确认眼镜开始录像，请检查是否正在通话或设备正忙，稍后重试。",
                 "Glasses have not confirmed recording started. Check for an ongoing call or a busy device, then try again."
             )

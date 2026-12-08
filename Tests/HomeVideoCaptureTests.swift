@@ -1,7 +1,8 @@
 import Foundation
 
 enum L10n {
-    static func t(_ chinese: String, _ english: String) -> String { chinese }
+    static var usesEnglish = false
+    static func t(_ chinese: String, _ english: String) -> String { usesEnglish ? english : chinese }
 }
 
 @main
@@ -21,6 +22,7 @@ enum HomeVideoCaptureTests {
 
     static func main() {
         testUnconfirmedStartDuringCall()
+        testVideoStartConflictMessages()
         // Actual October 9 firmware reply: STOP_VIDEO / undocumented result 6 / recording.
         let rejected = response([3, 6, 2])!
         check(rejected.action == .stopVideo, "preserve action for undocumented rejection")
@@ -99,6 +101,32 @@ enum HomeVideoCaptureTests {
         _ = state.receive(.videoRecording, at: 11.5)
         check(state.stopDelayRemaining(at: 11.5) == 0, "later periodic status does not block stop again")
         print("Home video capture: \(assertions) assertions passed")
+    }
+
+    static func testVideoStartConflictMessages() {
+        typealias Status = AstraA1BleProtocol.DeviceRuntimeStatus
+        check(Status.standby.videoStartConflictMessage() == nil, "Idle allows starting video")
+        check(Status.unknown.videoStartConflictMessage() == nil, "An unknown status cannot identify a conflict")
+        check(Status.unknown.videoStartConflictMessage(isCallActive: true) == "设备通话中，录像功能暂不可用，请稍后再试",
+              "An active system call identifies the conflict without a device status report")
+
+        let conflicts: [(Status, String)] = [
+            (.photoTaking, "正在拍照"), (.videoRecording, "正在录像"),
+            (.voiceRecording, "正在录音"), (.fileImporting, "正在导入文件"),
+            (.aiVisionOperating, "正在识图"), (.firmwareUpgrading, "正在升级"),
+            (.networkOperating, "正在进行网络操作"), (.shuttingDown, "尚未就绪")
+        ]
+        for (status, activity) in conflicts {
+            check(status.videoStartConflictMessage() == "设备\(activity)，录像功能暂不可用，请稍后再试",
+                  "Identify the reported \(status.name) conflict in the recording message")
+        }
+
+        L10n.usesEnglish = true
+        defer { L10n.usesEnglish = false }
+        check(Status.standby.videoStartConflictMessage(isCallActive: true) == "Recording is unavailable during a call . Please try again later",
+              "Use the specified English call message")
+        check(Status.fileImporting.videoStartConflictMessage() == "The device is importing files. Recording is temporarily unavailable. Please try again later.",
+              "Use an English activity in the recording message")
     }
 
     static func testUnconfirmedStartDuringCall() {
