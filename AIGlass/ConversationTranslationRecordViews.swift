@@ -62,7 +62,7 @@ struct ConversationTranslationRecordListView: View {
 
     private var navigationBar: some View {
         ZStack {
-            Text(selectionMode ? L10n.t("已选择\(selectedIds.count)项", "\(selectedIds.count) selected") : L10n.t("对话翻译记录", "Conversation Translation Records"))
+            Text(selectionMode ? L10n.t("已选择\(selectedIds.count)项", "\(selectedIds.count) selected") : L10n.conversationHistoryTitle)
                 .font(AppTheme.notoSansSC(size: 18, weight: .bold))
                 .foregroundStyle(AppTheme.primaryText)
 
@@ -177,7 +177,8 @@ struct ConversationTranslationRecordListView: View {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyyMMddHHmmss"
-        return L10n.t("对话翻译记录", "Conversation Record ") + formatter.string(from: record.updatedAt)
+        let separator = L10n.usesEnglish ? " " : ""
+        return L10n.conversationHistoryTitle + separator + formatter.string(from: record.updatedAt)
     }
 
     private func listPreviewText(for record: ConversationTranslationRecord) -> String {

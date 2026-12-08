@@ -97,6 +97,7 @@ struct ConversationTranslationView: View {
                         .frame(width: 44, height: 44, alignment: .trailing)
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(L10n.conversationHistoryTitle)
             }
         }
         .padding(.horizontal, 20)

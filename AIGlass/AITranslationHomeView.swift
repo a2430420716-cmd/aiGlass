@@ -20,7 +20,7 @@ struct AITranslationHomeView: View {
 
                 translationCard(
                     imageName: "simultaneous_translation_card",
-                    title: L10n.t("同声传译", "Simultaneous Interpretation")
+                    title: L10n.liveTranslationTitle
                 ) {
                     showsSimultaneousTranslation = true
                 }
