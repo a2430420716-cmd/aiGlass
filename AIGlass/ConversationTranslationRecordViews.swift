@@ -148,21 +148,19 @@ struct ConversationTranslationRecordListView: View {
 
                 VStack(alignment: .leading, spacing: 9) {
                     HStack {
-                        Text(selectionMode
-                             ? "\(TranslationLanguage.fromDisplayName(record.glassesLanguage).displayName) ⇄ \(TranslationLanguage.fromDisplayName(record.phoneLanguage).displayName)"
-                             : title(for: record))
+                        Text(title(for: record))
                             .font(AppTheme.notoSansSC(size: 16, weight: .medium))
                             .foregroundStyle(AppTheme.primaryText)
-                            .lineLimit(selectionMode ? nil : 1)
+                            .lineLimit(1)
                             .minimumScaleFactor(0.8)
                         Spacer()
                     }
-                    Text(selectionMode ? previewText(for: record) : listPreviewText(for: record))
+                    Text(listPreviewText(for: record))
                         .font(AppTheme.notoSansSC(size: 14, weight: .regular))
                         .foregroundStyle(AppTheme.secondaryText)
-                        .lineLimit(selectionMode ? 2 : 1)
-                    Text(selectionMode ? Self.dateFormatter.string(from: record.updatedAt) : metaText(for: record))
-                        .font(selectionMode ? .system(size: 11) : AppTheme.notoSansSC(size: 12, weight: .regular))
+                        .lineLimit(1)
+                    Text(metaText(for: record))
+                        .font(AppTheme.notoSansSC(size: 12, weight: .regular))
                         .foregroundStyle(AppTheme.secondaryText)
                 }
             }
@@ -196,14 +194,6 @@ struct ConversationTranslationRecordListView: View {
         return L10n.t("语言：", "Language: ") + languages + "  " + formatter.string(from: record.updatedAt)
     }
 
-    private func previewText(for record: ConversationTranslationRecord) -> String {
-        if let last = record.messages.last {
-            if !last.translatedText.isEmpty { return last.translatedText }
-            if !last.sourceText.isEmpty { return last.sourceText }
-        }
-        return L10n.t("\(record.messages.count) 条对话", "\(record.messages.count) messages")
-    }
-
     private func reload() {
         records = ConversationTranslationRecordStore.getAll()
     }
@@ -225,12 +215,6 @@ struct ConversationTranslationRecordListView: View {
             selectedIds.insert(id)
         }
     }
-
-    private static let dateFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyy-MM-dd HH:mm"
-        return formatter
-    }()
 }
 
 /// 对话翻译记录详情。

@@ -1134,10 +1134,10 @@ private struct DeviceCarouselSection: View {
         return cards[index]
     }
 
-    /// 扫描阶段为「正在搜索设备」，进入 GATT 流程后为「正在连接」。
+    /// 只有首页主动发起的重连才显示进度。后台等待设备开机时显示未连接。
     private func reconnectPhase(for device: DeviceCardData) -> DeviceReconnectPhase {
-        guard !device.isConnected else { return .none }
-        if isConnecting(device) || reconnectingDeviceID == device.id {
+        guard !device.isFindDevice, !device.isConnected else { return .none }
+        if reconnectingDeviceID == device.id {
             switch ble.connectionState {
             case .connecting, .discoveringServices, .enablingNotifications:
                 return .connecting
@@ -1158,16 +1158,6 @@ private struct DeviceCarouselSection: View {
         if serial.caseInsensitiveCompare(required) == .orderedSame { return true }
         let realCards = cards.filter { !$0.isFindDevice }
         return realCards.count == 1 && ble.savedPeripheralUUIDString == required
-    }
-
-    /// 多眼镜场景只在当前 GATT 目标卡片显示连接中，避免所有未连接卡片一起变更文案。
-    private func isConnecting(_ device: DeviceCardData) -> Bool {
-        guard ble.isConnectionInProgress || ble.isBoundConnectionSearchInProgress,
-              !device.isFindDevice, !device.isConnected else {
-            return false
-        }
-        let realCards = cards.filter { !$0.isFindDevice }
-        return realCards.count == 1 || matchesLiveBLEDevice(device)
     }
 
     private var devices: [DeviceCardData] {
@@ -1259,7 +1249,6 @@ private struct DeviceCarouselSection: View {
                         DeviceCardView(
                             device: device,
                             showsTabBar: $showsTabBar,
-                            isConnecting: isConnecting(device),
                             reconnectPhase: reconnectPhase(for: device),
                             onFindDeviceTap: onFindDeviceTap,
                             onOpenSettings: { onOpenSettings(device) },
@@ -1389,7 +1378,6 @@ struct DeviceReconnectFailure: Equatable {
 private struct DeviceCardView: View {
     let device: DeviceCardData
     @Binding var showsTabBar: Bool
-    var isConnecting: Bool = false
     var reconnectPhase: DeviceReconnectPhase = .none
     var onFindDeviceTap: () -> Void = {}
     var onOpenSettings: () -> Void = {}
@@ -1410,7 +1398,7 @@ private struct DeviceCardView: View {
                     cardContent
 
                     // Keep the connected card's settings/name actions available.
-                    if !device.isConnected, !isConnecting, reconnectPhase.allowsCardRetry {
+                    if !device.isConnected, reconnectPhase.allowsCardRetry {
                         Button(action: onReconnectTap) {
                             Color.clear
                                 .contentShape(RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius))
@@ -1424,8 +1412,7 @@ private struct DeviceCardView: View {
     }
 
     private var disconnectedStatusText: String {
-        if let text = reconnectPhase.statusText { return text }
-        return isConnecting ? L10n.t("正在连接...", "Connecting…") : L10n.t("设备未连接", "Device not connected")
+        reconnectPhase.statusText ?? L10n.t("设备未连接", "Device not connected")
     }
 
     private var brandName: String {

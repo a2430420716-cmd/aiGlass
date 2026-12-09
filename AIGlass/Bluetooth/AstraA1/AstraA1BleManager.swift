@@ -825,7 +825,7 @@ final class AstraA1BleManager: NSObject, ObservableObject {
     /// 新手引导设备操作事件（guideevt00 的 eventType）。
     var guideEventHandler: ((UInt8) -> Void)?
 
-    /// 是否正在建立 GATT 连接（用于首页「正在连接...」提示）。
+    /// 是否已有连接请求，包含等待设备可达的常驻请求，用于避免重复连接。
     var isConnectionInProgress: Bool {
         if isBatteryRefreshMode { return true }
         switch connectionState {
@@ -834,10 +834,6 @@ final class AstraA1BleManager: NSObject, ObservableObject {
         default:
             return false
         }
-    }
-
-    var isBoundConnectionSearchInProgress: Bool {
-        boundReconnectScanTargetID != nil || isManualReconnectScan
     }
 
     /// 用户点击硬重连后，旧 central 尚未释放或新 central 尚未创建。
