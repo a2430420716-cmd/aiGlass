@@ -25,9 +25,7 @@ struct AIRecordingListView: View {
     @EnvironmentObject private var recordingImport: AIRecordingImportManager
     @EnvironmentObject private var mediaImport: MediaImportManager
 
-    @State private var isRecordingUI = false
     @State private var recordingElapsed: TimeInterval = 0
-    @State private var recordStartedAt: TimeInterval?
     @State private var selectedItemID: String?
     @State private var playbackProgress: [String: Double] = [:]
     @State private var playingItemID: String?
@@ -56,7 +54,7 @@ struct AIRecordingListView: View {
     }
 
     private var showImportCard: Bool {
-        guard ble.deviceGeneration != .gen1G5K61 else { return false }
+        guard ble.deviceGeneration != .gen1G5K61, !ble.isAIRecording, ble.aiRecordingRequestedState != true else { return false }
         if pendingImportCount > 0 { return true }
         if recordingImport.isImporting { return true }
         switch recordingImport.state {
@@ -150,7 +148,6 @@ struct AIRecordingListView: View {
         }
         .onAppear {
             recordingStore.updateCurrentUser(authSession.phoneNumber)
-            syncRecordingUIFromBLE()
             // 删除失败残留优先恢复；再查 hasnewfile（设备常只回媒体 type=0，录音残留靠本地记）。
             if ble.isDeviceAvailable {
                 if ble.deviceGeneration != .gen1G5K61 {
@@ -160,40 +157,15 @@ struct AIRecordingListView: View {
             }
         }
         .onDisappear {
-            if ble.isAIRecording || isRecordingUI {
+            if ble.isAIRecording || ble.aiRecordingRequestedState == true {
                 _ = ble.stopAIRecord()
             }
             releasePlayer()
-        }
-        .onChangeCompat(of: ble.isAIRecording) { recording in
-            if recording {
-                if !isRecordingUI {
-                    isRecordingUI = true
-                    recordStartedAt = ProcessInfo.processInfo.systemUptime
-                    recordingElapsed = 0
-                }
-            } else if isRecordingUI {
-                isRecordingUI = false
-                recordStartedAt = nil
-                recordingElapsed = 0
-            }
-        }
-        .onChangeCompat(of: ble.pendingRecordingImportFileCount) { count in
-            if count > 0 {
-                isRecordingUI = false
-                recordStartedAt = nil
-                recordingElapsed = 0
-            }
         }
         .onChangeCompat(of: ble.mediaActionAlertMessage) { message in
             guard let message, !message.isEmpty else { return }
             alertMessage = message
             ble.mediaActionAlertMessage = nil
-            if !ble.isAIRecording {
-                isRecordingUI = false
-                recordStartedAt = nil
-                recordingElapsed = 0
-            }
         }
         .onChangeCompat(of: recordingImport.state) { newState in
             switch newState {
@@ -214,12 +186,14 @@ struct AIRecordingListView: View {
                 exitBatchMode()
             }
         }
-        .task(id: isRecordingUI) {
-            guard isRecordingUI else { return }
+        .task(id: ble.aiRecordingStartedAt) {
+            guard let started = ble.aiRecordingStartedAt else {
+                recordingElapsed = 0
+                return
+            }
             // A body-created Timer publisher restarts when BLE changes redraw this
             // page. This task keeps its identity until recording or visibility changes.
             while !Task.isCancelled {
-                guard let started = recordStartedAt else { return }
                 let elapsed = max(0, ProcessInfo.processInfo.systemUptime - started)
                 if Int(elapsed) != Int(recordingElapsed) {
                     recordingElapsed = elapsed
@@ -229,15 +203,6 @@ struct AIRecordingListView: View {
                 } catch {
                     return
                 }
-            }
-        }
-    }
-
-    private func syncRecordingUIFromBLE() {
-        if ble.isAIRecording {
-            isRecordingUI = true
-            if recordStartedAt == nil {
-                recordStartedAt = ProcessInfo.processInfo.systemUptime
             }
         }
     }
@@ -633,7 +598,7 @@ struct AIRecordingListView: View {
 
     @ViewBuilder
     private var bottomBar: some View {
-        if isRecordingUI {
+        if ble.isAIRecording {
             recordingStatusBar
         } else {
             startRecordingButton
@@ -651,7 +616,7 @@ struct AIRecordingListView: View {
                 .background(Color(red: 0.20, green: 0.20, blue: 0.20))
                 .clipShape(Capsule())
         }
-        .disabled(recordingImport.isImporting || !ble.isDeviceAvailable)
+        .disabled(recordingImport.isImporting || !ble.isDeviceAvailable || ble.aiRecordingRequestedState != nil)
         .opacity(ble.isDeviceAvailable ? 1 : 0.45)
     }
 
@@ -680,6 +645,7 @@ struct AIRecordingListView: View {
                     .background(Color(red: 0.20, green: 0.20, blue: 0.20))
                     .clipShape(Capsule())
             }
+            .disabled(ble.aiRecordingRequestedState == false)
         }
         .padding(.horizontal, 14)
         .frame(height: 56)
@@ -725,15 +691,11 @@ struct AIRecordingListView: View {
             alertMessage = L10n.t("相册正在导入，请稍后再试", "Gallery import in progress, try again later")
             return
         }
-        // UI 由 ble.isAIRecording（对时后约 180ms）驱动。
         _ = ble.startAIRecord()
     }
 
     private func stopRecording() {
         _ = ble.stopAIRecord()
-        isRecordingUI = false
-        recordStartedAt = nil
-        recordingElapsed = 0
     }
 
     // MARK: - Playback

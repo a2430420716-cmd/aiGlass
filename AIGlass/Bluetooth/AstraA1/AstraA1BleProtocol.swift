@@ -169,6 +169,18 @@ enum AstraA1BleProtocol {
         buildPacket(command: "airecord00", payload: Data([enable ? 0x01 : 0x00]))
     }
 
+    /// airecordst reports both hardware-initiated and App-initiated recording.
+    static func parseAIRecordingState(_ data: Data) -> Bool? {
+        guard parseCommandHeader(from: data) == "airecordst",
+              let length = declaredPayloadLength(data), length > 0,
+              data.count >= 12 + length else { return nil }
+        switch data[12] {
+        case 0: return false
+        case 1: return true
+        default: return nil
+        }
+    }
+
     // MARK: - 音效模式（seteqmode0 / geteqmode0 / eqmodersp0）
 
     /// 设置 EQ 音效：0=标准，1=澎湃，2=静谧。
@@ -486,6 +498,27 @@ enum AstraA1BleProtocol {
                     "Device status is syncing. Try again later."
                 )
             }
+        }
+
+        func videoStartConflictMessage(isCallActive: Bool = false) -> String? {
+            if isCallActive {
+                return L10n.t("设备通话中，录像功能暂不可用，请稍后再试", "Recording is unavailable during a call . Please try again later")
+            }
+
+            let activity: String
+            switch self {
+            case .standby, .unknown: return nil
+            case .photoTaking: activity = L10n.t("正在拍照", "taking a photo")
+            case .videoRecording: activity = L10n.t("正在录像", "already recording video")
+            case .voiceRecording: activity = L10n.t("正在录音", "recording audio")
+            case .fileImporting: activity = L10n.t("正在导入文件", "importing files")
+            case .aiVisionOperating: activity = L10n.t("正在识图", "recognizing an image")
+            case .firmwareUpgrading: activity = L10n.t("正在升级", "updating firmware")
+            case .networkOperating: activity = L10n.t("正在进行网络操作", "performing a network operation")
+            case .shuttingDown: activity = L10n.t("尚未就绪", "not ready")
+            }
+            return L10n.t("设备\(activity)，录像功能暂不可用，请稍后再试",
+                         "The device is \(activity). Recording is temporarily unavailable. Please try again later.")
         }
 
         var logDescription: String {

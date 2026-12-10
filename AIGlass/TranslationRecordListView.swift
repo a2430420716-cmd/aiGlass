@@ -67,7 +67,7 @@ struct TranslationRecordListView: View {
 
     private var navigationBar: some View {
         ZStack {
-            Text(selectionMode ? L10n.t("已选择\(selectedIds.count)项", "\(selectedIds.count) selected") : L10n.t("同声传译记录", "Interpretation History"))
+            Text(selectionMode ? L10n.t("已选择\(selectedIds.count)项", "\(selectedIds.count) selected") : L10n.liveTranslationHistoryTitle)
                 .font(AppTheme.notoSansSC(size: 18, weight: .bold))
                 .foregroundStyle(AppTheme.primaryText)
 
@@ -164,10 +164,11 @@ struct TranslationRecordListView: View {
                 }
 
                 VStack(alignment: .leading, spacing: 8) {
-                    Text(record.title)
+                    Text(title(for: record))
                         .font(AppTheme.notoSansSC(size: 15, weight: .bold))
                         .foregroundStyle(AppTheme.primaryText)
                         .lineLimit(1)
+                        .minimumScaleFactor(0.8)
 
                     Text(record.sourceText.replacingOccurrences(of: "\n", with: " "))
                         .font(AppTheme.notoSansSC(size: 13, weight: .regular))
@@ -187,6 +188,13 @@ struct TranslationRecordListView: View {
             }
         }
         .buttonStyle(.plain)
+    }
+
+    private func title(for record: SimultaneousTranslationRecord) -> String {
+        let storedPrefix = "同声传译记录"
+        guard record.title.hasPrefix(storedPrefix) else { return record.title }
+        let separator = L10n.usesEnglish ? " " : ""
+        return "\(L10n.liveTranslationTitle)\(separator)\(record.title.dropFirst(storedPrefix.count))"
     }
 
     private func metaText(for record: SimultaneousTranslationRecord) -> String {

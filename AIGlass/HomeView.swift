@@ -576,7 +576,9 @@ struct HomeView: View {
     private func toggleVideoRecording() {
         guard requireConnectedDevice() else { return }
         guard !isAnyDeviceFileImportActive else {
-            showMediaActionToast(L10n.t("正在导入文件，请稍后再试", "Import in progress, try again later"))
+            if let message = AstraA1BleProtocol.DeviceRuntimeStatus.fileImporting.videoStartConflictMessage() {
+                showMediaActionToast(message)
+            }
             return
         }
         ble.toggleVideoRecordingFromHome()
@@ -1132,10 +1134,10 @@ private struct DeviceCarouselSection: View {
         return cards[index]
     }
 
-    /// 扫描阶段为「正在搜索设备」，进入 GATT 流程后为「正在连接」。
+    /// 只有首页主动发起的重连才显示进度。后台等待设备开机时显示未连接。
     private func reconnectPhase(for device: DeviceCardData) -> DeviceReconnectPhase {
-        guard !device.isConnected else { return .none }
-        if isConnecting(device) || reconnectingDeviceID == device.id {
+        guard !device.isFindDevice, !device.isConnected else { return .none }
+        if reconnectingDeviceID == device.id {
             switch ble.connectionState {
             case .connecting, .discoveringServices, .enablingNotifications:
                 return .connecting
@@ -1156,16 +1158,6 @@ private struct DeviceCarouselSection: View {
         if serial.caseInsensitiveCompare(required) == .orderedSame { return true }
         let realCards = cards.filter { !$0.isFindDevice }
         return realCards.count == 1 && ble.savedPeripheralUUIDString == required
-    }
-
-    /// 多眼镜场景只在当前 GATT 目标卡片显示连接中，避免所有未连接卡片一起变更文案。
-    private func isConnecting(_ device: DeviceCardData) -> Bool {
-        guard ble.isConnectionInProgress || ble.isBoundConnectionSearchInProgress,
-              !device.isFindDevice, !device.isConnected else {
-            return false
-        }
-        let realCards = cards.filter { !$0.isFindDevice }
-        return realCards.count == 1 || matchesLiveBLEDevice(device)
     }
 
     private var devices: [DeviceCardData] {
@@ -1243,14 +1235,20 @@ private struct DeviceCarouselSection: View {
     }
 
     private var carousel: some View {
+        GeometryReader { geometry in
+            carousel(pageWidth: geometry.size.width)
+        }
+        .frame(height: HomeLayout.deviceCardHeight)
+    }
+
+    private func carousel(pageWidth: CGFloat) -> some View {
         ScrollViewReader { proxy in
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 12) {
+                HStack(spacing: 0) {
                     ForEach(Array(devices.enumerated()), id: \.element.id) { index, device in
                         DeviceCardView(
                             device: device,
                             showsTabBar: $showsTabBar,
-                            isConnecting: isConnecting(device),
                             reconnectPhase: reconnectPhase(for: device),
                             onFindDeviceTap: onFindDeviceTap,
                             onOpenSettings: { onOpenSettings(device) },
@@ -1258,16 +1256,17 @@ private struct DeviceCarouselSection: View {
                             onReconnectTap: { onReconnectDevice(device, "home-card-tap") }
                         )
                         .frame(
-                            width: HomeLayout.deviceCardWidth,
+                            width: max(0, pageWidth - HomeLayout.horizontalMargin * 2),
                             height: HomeLayout.deviceCardHeight
                         )
+                        // 每个滚动目标占满可视宽度，卡片内缩后左右留白相等。
+                        .frame(width: pageWidth)
                         .id(index)
                     }
                 }
                 .compatibleScrollTargetLayout()
-                .padding(.horizontal, HomeLayout.horizontalMargin)
             }
-            .compatibleScrollTargetBehaviorViewAligned()
+            .compatibleScrollTargetBehaviorPaging()
             .compatibleScrollActivity { scrollInProgress = $0 }
             .simultaneousGesture(DragGesture().updating($dragInProgress) { _, active, _ in
                 active = true
@@ -1276,17 +1275,16 @@ private struct DeviceCarouselSection: View {
                 scrollSelection.beginUserScroll()
             }.onEnded { value in
                 if #available(iOS 17.0, *) { return }
-                guard !devices.isEmpty else { return }
+                guard !devices.isEmpty, pageWidth > 0 else { return }
                 // iOS 15/16 lack scrollPosition; settle on the selected card explicitly.
-                let stride = HomeLayout.deviceCardWidth + 12
-                let offset = Int((-value.predictedEndTranslation.width / stride).rounded())
+                let offset = Int((-value.predictedEndTranslation.width / pageWidth).rounded())
                 let index = min(max(selectedDeviceIndex + offset, 0), devices.count - 1)
                 guard scrollSelection.receiveVisibleIndex(index, cardOrder: cards.map(\.id)) != nil else { return }
                 selectedDeviceIndex = index
                 proxy.scrollTo(selectedDeviceIndex, anchor: .center)
             })
             .compatibleScrollPosition(id: Binding(
-                get: { scrollSelection.index },
+                get: { scrollSelection.index ?? selectedDeviceIndex },
                 set: { newValue in
                     if let index = scrollSelection.receiveVisibleIndex(newValue, cardOrder: cards.map(\.id)) {
                         selectedDeviceIndex = index
@@ -1296,7 +1294,6 @@ private struct DeviceCarouselSection: View {
                     }
                 }
             ))
-            .frame(height: HomeLayout.deviceCardHeight)
             .onAppear {
                 scrollSelection.synchronize(to: selectedDeviceIndex, cardOrder: cards.map(\.id))
                 proxy.scrollTo(selectedDeviceIndex, anchor: .center)
@@ -1308,6 +1305,10 @@ private struct DeviceCarouselSection: View {
                 }
             }
             .onChangeCompat(of: cards.map(\.id)) { _ in
+                scrollSelection.synchronize(to: selectedDeviceIndex, cardOrder: cards.map(\.id))
+                proxy.scrollTo(selectedDeviceIndex, anchor: .center)
+            }
+            .onChangeCompat(of: pageWidth) { _ in
                 scrollSelection.synchronize(to: selectedDeviceIndex, cardOrder: cards.map(\.id))
                 proxy.scrollTo(selectedDeviceIndex, anchor: .center)
             }
@@ -1377,7 +1378,6 @@ struct DeviceReconnectFailure: Equatable {
 private struct DeviceCardView: View {
     let device: DeviceCardData
     @Binding var showsTabBar: Bool
-    var isConnecting: Bool = false
     var reconnectPhase: DeviceReconnectPhase = .none
     var onFindDeviceTap: () -> Void = {}
     var onOpenSettings: () -> Void = {}
@@ -1398,7 +1398,7 @@ private struct DeviceCardView: View {
                     cardContent
 
                     // Keep the connected card's settings/name actions available.
-                    if !device.isConnected, !isConnecting, reconnectPhase.allowsCardRetry {
+                    if !device.isConnected, reconnectPhase.allowsCardRetry {
                         Button(action: onReconnectTap) {
                             Color.clear
                                 .contentShape(RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius))
@@ -1412,8 +1412,7 @@ private struct DeviceCardView: View {
     }
 
     private var disconnectedStatusText: String {
-        if let text = reconnectPhase.statusText { return text }
-        return isConnecting ? L10n.t("正在连接...", "Connecting…") : L10n.t("设备未连接", "Device not connected")
+        reconnectPhase.statusText ?? L10n.t("设备未连接", "Device not connected")
     }
 
     private var brandName: String {

@@ -117,7 +117,7 @@ struct SimultaneousTranslationView: View {
             .buttonStyle(.plain)
             .accessibilityLabel(L10n.t("返回", "Back"))
 
-            Text(L10n.t("同声传译", "Simultaneous Interpretation"))
+            Text(L10n.liveTranslationTitle)
                 .font(AppTheme.notoSansSC(size: 18, weight: .bold))
                 .foregroundStyle(AppTheme.primaryText)
                 .multilineTextAlignment(.center)
@@ -148,7 +148,7 @@ struct SimultaneousTranslationView: View {
                         .frame(width: 36, height: 44)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(L10n.t("同声传译记录", "Interpretation History"))
+                .accessibilityLabel(L10n.liveTranslationHistoryTitle)
             }
             .fixedSize(horizontal: true, vertical: false)
         }
