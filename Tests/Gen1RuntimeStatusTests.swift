@@ -108,6 +108,15 @@ enum Gen1RuntimeStatusTests {
         testPhotoAndFileQuerySequence()
         testVideoSequence()
         testGen2Compatibility()
+        let frames: [([UInt8], Bool?)] = [([1], true), ([0], false), ([2], nil), ([], nil), ([1, 0], true)]
+        for (payload, recording) in frames {
+            let frame = AstraA1BleProtocol.buildPacket(command: "airecordst", payload: Data(payload))
+            check(AstraA1BleProtocol.parseAIRecordingState(frame) == recording, "Match Android recording-state payload handling")
+        }
+        let truncated = AstraA1BleProtocol.buildPacket(command: "airecordst", payload: Data([1, 0])).dropLast()
+        check(AstraA1BleProtocol.parseAIRecordingState(Data(truncated)) == nil, "Ignore a truncated recording-state report")
+        check(AstraA1BleProtocol.parseAIRecordingState(AstraA1BleProtocol.buildAIRecordCommand(enable: false)) == nil,
+              "The outbound stop command is not a device state report")
         let storageCases = [
             "3.6G / 16.0K": "3.6GB/16.0KB",
             "29.3G / 3.7M": "29.3GB/3.7MB",

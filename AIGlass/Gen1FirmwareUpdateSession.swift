@@ -5,12 +5,12 @@ import Foundation
 @MainActor
 final class Gen1FirmwareUpdateSession {
     enum Phase: Equatable {
-        case checkingBattery, provisioningWifi(Int), diagnosingWifi, awaitingWifiConfirmation
+        case checkingBattery, waitingForStandby, provisioningWifi(Int), diagnosingWifi, awaitingWifiConfirmation
         case upgrading(Int), restarting, verifyingVersion, completed
     }
 
     enum Failure: LocalizedError, Equatable {
-        case unavailable, targetChanged, batteryUnknown, batteryLow(Int), sendFailed(UInt8)
+        case unavailable, deviceNotReady, targetChanged, batteryUnknown, batteryLow(Int), sendFailed(UInt8)
         case wifiProvisionFailed, otaRejected(UInt8), startTimedOut, progressTimedOut
         case wifiResponseTimedOut, wifiUnexpectedResult(UInt8), wifiMalformedResponse, wifiConnectionLost, wifiConfirmationCancelled
         case reconnectTimedOut, versionNotConfirmed(String?)
@@ -18,6 +18,7 @@ final class Gen1FirmwareUpdateSession {
         var errorDescription: String? {
             switch self {
             case .unavailable: return "眼镜当前不可升级，请先结束拍摄、录音或导入，并确认已绑定当前账号"
+            case .deviceNotReady: return "设备尚未就绪，请稍后再试"
             case .targetChanged: return "账号、绑定或连接的眼镜已改变，本次升级已停止"
             case .batteryUnknown: return "未能读取眼镜电量，请重新连接后再升级"
             case .batteryLow(let level): return "眼镜电量不足（当前\(level)%），主固件升级需要电量至少 80%"
@@ -39,6 +40,7 @@ final class Gen1FirmwareUpdateSession {
 
     nonisolated struct Timing: Sendable {
         var battery: TimeInterval = 3
+        var shutdown: TimeInterval = 10
         var provisioning: TimeInterval = 30
         var diagnostics: TimeInterval = 3
         var firstProgress: TimeInterval = 30
@@ -49,9 +51,14 @@ final class Gen1FirmwareUpdateSession {
         var poll: TimeInterval = 0.2
     }
 
+    enum PreparationStatus: Equatable {
+        case standby, networkOperating, unknown, shuttingDown, busy
+    }
+
     private let send: (UInt8, Data) -> Bool
     private let validate: () throws -> Void
     private let isConnected: () -> Bool
+    private let preparationStatus: () -> PreparationStatus
     private let reconnect: () -> Void
     private let now: () -> TimeInterval
     private let sleep: (TimeInterval) async throws -> Void
@@ -66,6 +73,7 @@ final class Gen1FirmwareUpdateSession {
     private(set) var phase: Phase?
     private var battery: Int?
     private var wifiResult: UInt8?
+    private var sentWifiProvision = false
     private var wifiConfirmation: Bool?
     private var isRunning = false
     private var wifiDiagnostic: Data?
@@ -76,6 +84,7 @@ final class Gen1FirmwareUpdateSession {
 
     init(timing: Timing = Timing(), send: @escaping (UInt8, Data) -> Bool,
          validate: @escaping () throws -> Void, isConnected: @escaping () -> Bool,
+         preparationStatus: @escaping () -> PreparationStatus = { .standby },
          reconnect: @escaping () -> Void,
          now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
          sleep: @escaping (TimeInterval) async throws -> Void = {
@@ -85,6 +94,7 @@ final class Gen1FirmwareUpdateSession {
         self.send = send
         self.validate = validate
         self.isConnected = isConnected
+        self.preparationStatus = preparationStatus
         self.reconnect = reconnect
         self.now = now
         self.sleep = sleep
@@ -129,6 +139,9 @@ final class Gen1FirmwareUpdateSession {
                 return
             }
             if wifiResult == nil { wifiResult = payload.first }
+        case .waitingForStandby where command == 0x06 && sentWifiProvision:
+            // The controller can finish its first request after waking up.
+            if payload == Data([1]) { wifiResult = 1 }
         case .diagnosingWifi where command == 0x17:
             wifiDiagnostic = payload
         case .upgrading:
@@ -160,6 +173,7 @@ final class Gen1FirmwareUpdateSession {
         try check()
         let credentials = try Gen1FirmwareUpdateProtocol.wifiPayload(ssid: wifi.ssid, password: wifi.password)
         log("input targetVersion=\(targetVersion) wifiPayloadBytes=\(credentials.count) urlPayloadBytes=\(urlPayload.count) ssidTrimmed=\(wifi.ssid != wifi.ssid.trimmingCharacters(in: .whitespacesAndNewlines)) passwordHasBoundaryWhitespace=\(wifi.password != wifi.password.trimmingCharacters(in: .whitespacesAndNewlines)); password_preserved=true credentials_not_logged=true")
+        try await waitForProvisioningReady()
         setPhase(.checkingBattery)
         let queried = transmit(0x05, Data())
         let batteryDeadline = now() + timing.battery
@@ -171,14 +185,15 @@ final class Gen1FirmwareUpdateSession {
         log("battery reported=\(battery.map(String.init) ?? "nil") baseline=\(baselineBattery.map(String.init) ?? "nil") effective=\(level)")
         guard FirmwareUpgradeBatteryPolicy.allowsUpgrade(percent: level, minimumPercent: Gen1FirmwareUpdateProtocol.minimumBatteryPercent) else { throw Failure.batteryLow(level) }
 
-        var provisioned = false
         for attempt in 1...2 {
-            try check()
+            try await waitForProvisioningReady()
+            if wifiResult == 1 { break }
             wifiResult = nil
             malformedWifiResponse = false
             setPhase(.provisioningWifi(attempt))
             log("wifi provision attempt=\(attempt)/2 timeoutSeconds=\(timing.provisioning) ssidBytes=\(wifi.ssid.utf8.count) passwordBytes=\(wifi.password.utf8.count)")
             guard isConnected() else { throw Failure.wifiConnectionLost }
+            sentWifiProvision = true
             guard transmit(0x06, credentials) else { throw Failure.sendFailed(0x06) }
             let deadline = now() + timing.provisioning
             while wifiResult == nil, now() < deadline {
@@ -187,9 +202,10 @@ final class Gen1FirmwareUpdateSession {
             }
             try check()
             log("wifi response=\(wifiResult.map { String(format: "0x%02X", $0) } ?? "timeout")")
-            if wifiResult == 1 { provisioned = true; break }
+            if wifiResult == 1 { break }
         }
-        guard provisioned else {
+        try await waitForProvisioningReady()
+        guard wifiResult == 1 else {
             let failure: Failure
             if let wifiResult {
                 failure = wifiResult == 0 ? .wifiProvisionFailed : .wifiUnexpectedResult(wifiResult)
@@ -201,7 +217,6 @@ final class Gen1FirmwareUpdateSession {
             throw failure
         }
 
-        try check()
         setPhase(.awaitingWifiConfirmation)
         log("wifi provision succeeded; waiting for user decision; OTA_command_0x09_not_sent=true")
         while wifiConfirmation == nil {
@@ -210,7 +225,7 @@ final class Gen1FirmwareUpdateSession {
         }
         try check()
         guard wifiConfirmation == true else { throw Failure.wifiConfirmationCancelled }
-        guard isConnected() else { throw Failure.wifiConnectionLost }
+        try await waitForProvisioningReady()
         setPhase(.upgrading(0))
         lastProgressAt = now()
         // Success has no 0x09 ACK. Only a progress notification confirms startup.
@@ -263,6 +278,38 @@ final class Gen1FirmwareUpdateSession {
             try await pause()
         }
         throw Failure.versionNotConfirmed(freshVersion)
+    }
+
+    /// 0x04 is sometimes a transient main-controller shutdown while BLE stays up.
+    /// Before another credential submission, wait for the controller to return to a usable state.
+    private func waitForProvisioningReady() async throws {
+        try check()
+        guard isConnected() else { throw Failure.wifiConnectionLost }
+        switch preparationStatus() {
+        case .standby, .networkOperating, .unknown: return
+        case .busy: throw Failure.unavailable
+        case .shuttingDown: break
+        }
+        setPhase(.waitingForStandby)
+        let deadline = now() + timing.shutdown
+        log("device shutdown reported; waiting for readiness timeoutSeconds=\(timing.shutdown)")
+        var lastQueryAt = -Double.infinity
+        while now() < deadline {
+            try check()
+            guard isConnected() else { throw Failure.wifiConnectionLost }
+            switch preparationStatus() {
+            case .standby: return
+            case .networkOperating where wifiResult == 1: return
+            case .busy: throw Failure.unavailable
+            case .networkOperating, .unknown, .shuttingDown: break
+            }
+            if now() - lastQueryAt >= 1 {
+                lastQueryAt = now()
+                _ = transmit(0x72, Data())
+            }
+            try await pause()
+        }
+        throw Failure.deviceNotReady
     }
 
     private func diagnoseWifi() async throws {

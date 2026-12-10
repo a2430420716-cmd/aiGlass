@@ -27,6 +27,7 @@ enum Gen1FirmwareUpdateSessionTests {
 
         var clock: TimeInterval = 0
         var connected = true
+        var preparationStatus = Session.PreparationStatus.standby
         var ownershipError: Error?
         var commands: [Transmission] = []
         var phases: [Session.Phase] = []
@@ -55,6 +56,7 @@ enum Gen1FirmwareUpdateSessionTests {
                 if let ownershipError { throw ownershipError }
             },
             isConnected: { [unowned self] in connected },
+            preparationStatus: { [unowned self] in preparationStatus },
             reconnect: { [unowned self] in
                 reconnectCount += 1
                 onReconnect?()
@@ -208,6 +210,65 @@ enum Gen1FirmwareUpdateSessionTests {
         invalidCache.batteryReply = nil
         invalidCache.baselineBattery = 101
         await expectFailure(invalidCache, .batteryUnknown)
+    }
+
+    private static func testTransientShutdown() async throws {
+        let initial = Harness()
+        initial.preparationStatus = .shuttingDown
+        initial.after(1) { initial.preparationStatus = .unknown }
+        initial.after(3) { initial.preparationStatus = .standby }
+        try await initial.run()
+        check(initial.phases.first == .waitingForStandby, "A transient shutdown enters the wait phase")
+        check(initial.commands.first { $0.command == 0x06 }?.time == 3, "Wait for standby before sending credentials")
+        check(initial.codes.filter { $0 == 0x72 }.count == 3, "Query status at a bounded cadence")
+
+        let retry = Harness()
+        retry.onSend = { command, payload in
+            if command == 0x06, retry.codes.filter({ $0 == 0x06 }).count == 1 {
+                retry.preparationStatus = .shuttingDown
+                retry.reply(0x06, [0])
+                retry.after(3) { retry.preparationStatus = .standby }
+                return true
+            }
+            return retry.defaultSend(command, payload)
+        }
+        try await retry.run()
+        let credentials = retry.commands.filter { $0.command == 0x06 }
+        check(credentials.map(\.time) == [0, 3], "Retry only after shutdown finishes")
+        check(credentials[0].payload == credentials[1].payload, "Resend the original Wi-Fi credentials")
+
+        let lateSuccess = Harness()
+        lateSuccess.onSend = { command, payload in
+            if command == 0x06 {
+                lateSuccess.preparationStatus = .shuttingDown
+                lateSuccess.reply(0x06, [0])
+                lateSuccess.after(2) { lateSuccess.reply(0x06, [1]) }
+                lateSuccess.after(3) { lateSuccess.preparationStatus = .networkOperating }
+                return true
+            }
+            return lateSuccess.defaultSend(command, payload)
+        }
+        try await lateSuccess.run()
+        check(lateSuccess.codes.filter { $0 == 0x06 }.count == 1, "A successful in-flight response prevents a duplicate send")
+        check(lateSuccess.commands.first { $0.command == 0x09 }?.time == 3, "Wait for device readiness before starting OTA")
+
+        let timedOut = Harness()
+        timedOut.preparationStatus = .shuttingDown
+        await expectFailure(timedOut, .deviceNotReady)
+        check(timedOut.clock == 10 && !timedOut.codes.contains(0x06) && !timedOut.codes.contains(0x09),
+              "Persistent shutdown times out without sending credentials or starting OTA")
+
+        let disconnected = Harness()
+        disconnected.preparationStatus = .shuttingDown
+        disconnected.after(2) { disconnected.connected = false }
+        await expectFailure(disconnected, .wifiConnectionLost)
+        check(disconnected.codes.allSatisfy { $0 == 0x72 }, "A lost connection stops the wait before provisioning")
+
+        let busy = Harness()
+        busy.preparationStatus = .shuttingDown
+        busy.after(1) { busy.preparationStatus = .busy }
+        await expectFailure(busy, .unavailable)
+        check(busy.codes == [0x72], "A busy state reached after shutdown still blocks provisioning")
     }
 
     private static func testWifiRetryAndDiagnostics() async throws {
@@ -577,6 +638,7 @@ enum Gen1FirmwareUpdateSessionTests {
     static func main() async throws {
         try await testHappyPathAndFreshVersion()
         try await testBatteryGate()
+        try await testTransientShutdown()
         try await testWifiRetryAndDiagnostics()
         await testWifiFailureEvidence()
         try await testWifiConfirmationGate()

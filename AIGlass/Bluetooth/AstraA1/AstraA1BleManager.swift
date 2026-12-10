@@ -111,8 +111,16 @@ final class AstraA1BleManager: NSObject, ObservableObject {
     @Published private(set) var pendingImportFileCount = 0
     /// 眼镜端待导入 AI 录音数量（hasnewfile, file_type=1）。
     @Published private(set) var pendingRecordingImportFileCount = 0
-    /// App 侧是否认为 AI 录音进行中（发了开始命令后到收到录音文件 / 主动停止）。
-    @Published private(set) var isAIRecording = false
+    /// 录音状态在蓝牙管理器中保存，使眼镜按键和 App 使用同一状态。
+    @Published private(set) var isAIRecording = false {
+        didSet {
+            guard oldValue != isAIRecording else { return }
+            aiRecordingStartedAt = isAIRecording ? ProcessInfo.processInfo.systemUptime : nil
+        }
+    }
+    @Published private(set) var aiRecordingStartedAt: TimeInterval?
+    @Published private(set) var aiRecordingRequestedState: Bool?
+    private var aiRecordingRequestID: UUID?
     /// 全局设备运行状态（蓝牙 getdevstat / devstatus0 / actionrsp0 一上报就改）。
     @Published private(set) var deviceRuntimeStatus: AstraA1BleProtocol.DeviceRuntimeStatus = .unknown
     private(set) var deviceRuntimeStatusReportSequence = 0
@@ -3207,35 +3215,42 @@ final class AstraA1BleManager: NSObject, ObservableObject {
             mediaActionAlertMessage = lowBatteryMediaMessage
             return false
         }
+        if isAIRecording || aiRecordingRequestedState != nil { return true }
         if deviceRuntimeStatus != .standby, deviceRuntimeStatus != .unknown {
             mediaActionAlertMessage = deviceRuntimeStatus.busyMessage
             return false
         }
-        if isAIRecording {
-            return true
-        }
         let recordingPeripheralID = deviceBluetoothIdentifier
+        let requestID = beginAIRecordingRequest(recording: true)
         _ = syncAIRecordTime()
         // 对齐 Android AiRecordingActivity：对时后短暂等待再开录。
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { [weak self] in
-            guard let self else { return }
+            guard let self, self.aiRecordingRequestID == requestID else { return }
             guard self.ensureDeviceAvailable(for: "startAIRecord-delayed"), self.deviceBluetoothIdentifier == recordingPeripheralID else {
+                self.clearAIRecordingRequest()
                 self.mediaActionAlertMessage = L10n.t("设备未连接", "Device not connected")
                 return
             }
             guard !self.isBatteryTooLowForMedia else {
+                self.clearAIRecordingRequest()
                 self.mediaActionAlertMessage = self.lowBatteryMediaMessage
                 return
             }
             if self.deviceRuntimeStatus != .standby, self.deviceRuntimeStatus != .unknown {
+                self.clearAIRecordingRequest()
                 self.mediaActionAlertMessage = self.deviceRuntimeStatus.busyMessage
                 return
             }
             let sent = self.sendCommand(AstraA1BleProtocol.buildAIRecordCommand(enable: true))
             print("\(self.logTag) airecord00 start sent=\(sent)")
             if sent {
-                self.isAIRecording = true
+                if self.deviceGeneration == .gen1G5K61 {
+                    self.clearAIRecordingRequest()
+                } else {
+                    self.scheduleAIRecordingConfirmation(requestID: requestID, recording: true)
+                }
             } else {
+                self.clearAIRecordingRequest()
                 self.mediaActionAlertMessage = L10n.t("开始录音失败，请重试", "Failed to start recording. Try again.")
             }
         }
@@ -3246,21 +3261,55 @@ final class AstraA1BleManager: NSObject, ObservableObject {
     @discardableResult
     func stopAIRecord() -> Bool {
         guard isReady else {
+            clearAIRecordingRequest()
             isAIRecording = false
             return false
         }
+        if aiRecordingRequestedState == false { return true }
+        let requestID = beginAIRecordingRequest(recording: false)
         let sent = sendCommand(AstraA1BleProtocol.buildAIRecordCommand(enable: false))
-        if deviceGeneration == .gen1G5K61 { return sent }
-        print("\(logTag) airecord00 stop sent=\(sent)")
-        isAIRecording = false
-        if sent {
-            finishRuntimeOperationIfNeeded(
-                expected: .voiceRecording,
-                fallback: .unknown,
-                reason: "ai-record-stop"
-            )
+        guard sent else {
+            clearAIRecordingRequest()
+            mediaActionAlertMessage = L10n.t("结束录音失败，请重试", "Failed to stop recording. Try again.")
+            return false
+        }
+        if deviceGeneration != .gen1G5K61 {
+            scheduleAIRecordingConfirmation(requestID: requestID, recording: false)
         }
         return sent
+    }
+
+    private func beginAIRecordingRequest(recording: Bool) -> UUID {
+        let id = UUID()
+        aiRecordingRequestID = id
+        aiRecordingRequestedState = recording
+        return id
+    }
+
+    private func clearAIRecordingRequest() {
+        aiRecordingRequestID = nil
+        aiRecordingRequestedState = nil
+    }
+
+    private func scheduleAIRecordingConfirmation(requestID: UUID, recording: Bool) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+            guard let self, self.aiRecordingRequestID == requestID else { return }
+            self.clearAIRecordingRequest()
+            self.mediaActionAlertMessage = recording
+                ? L10n.t("未确认开始录音，请稍后重试", "Recording start was not confirmed. Please try again.")
+                : L10n.t("未确认结束录音，请稍后重试", "Recording stop was not confirmed. Please try again.")
+        }
+    }
+
+    private func applyAIRecordingState(_ recording: Bool) {
+        let stopped = !recording && (isAIRecording || aiRecordingRequestedState == false)
+        if aiRecordingRequestedState == recording { clearAIRecordingRequest() }
+        isAIRecording = recording
+        if stopped {
+            finishRuntimeOperationIfNeeded(expected: .voiceRecording, fallback: .unknown, reason: "ai-record-status-stopped")
+            queryPendingImportFiles()
+        }
+        DebugLogStore.logBLEEvent("AI recording state", detail: "recording=\(recording) source=airecordst")
     }
 
     func noteImportedRecordingFiles(count: Int = 0) {
@@ -5386,6 +5435,16 @@ final class AstraA1BleManager: NSObject, ObservableObject {
         lastGen1CommandSent = (command, ProcessInfo.processInfo.systemUptime)
     }
 
+    var gen1FirmwarePreparationStatus: Gen1FirmwareUpdateSession.PreparationStatus {
+        switch deviceRuntimeStatus {
+        case .standby: return .standby
+        case .networkOperating: return .networkOperating
+        case .unknown: return .unknown
+        case .shuttingDown: return .shuttingDown
+        default: return .busy
+        }
+    }
+
     /// Claim only the current account's Gen1 main-firmware flow. AP import and
     /// firmware provisioning must never compete for the glasses' network state.
     func beginGen1FirmwareUpgrade() throws -> Gen1FirmwareUpgradeIdentity {
@@ -5396,7 +5455,7 @@ final class AstraA1BleManager: NSObject, ObservableObject {
               let targetID = connectedPeripheral?.identifier, savedPeripheralID() == targetID,
               gen1APImportIdentity == nil, gen1FirmwareUpgradeIdentity == nil,
               !isFirmwareUpgradeFlowBusy, !isAIRecording, !isTakingPhoto, !isVideoRecording,
-              isDeviceRuntimeIdle || deviceRuntimeStatus == .networkOperating,
+              gen1FirmwarePreparationStatus != .busy,
               let accountID = gen1ImportAccount(for: targetID), !accountID.isEmpty else {
             throw Gen1FirmwareUpdateSession.Failure.unavailable
         }
@@ -5568,9 +5627,10 @@ final class AstraA1BleManager: NSObject, ObservableObject {
         }
         if command == Gen1Commands.translateRecord, !sent { gen1TranslationRouter.onStartFailed() }
         if isRecordingCommand {
-            if !sent { finishGen1Recording() }
-            else if payload.first == 1 { isAIRecording = true }
-            else {
+            if payload.first == 1 {
+                if sent { isAIRecording = true }
+                else { finishGen1Recording() }
+            } else if sent {
                 // Keep tail PCM until the device's stop ACK; bound a lost ACK.
                 gen1RecordingStopTimeout?.cancel()
                 let timeout = DispatchWorkItem { [weak self] in self?.finishGen1Recording() }
@@ -5631,6 +5691,7 @@ final class AstraA1BleManager: NSObject, ObservableObject {
     }
 
     private func finishGen1Recording() {
+        clearAIRecordingRequest()
         gen1RecordingStopTimeout?.cancel()
         gen1RecordingStopTimeout = nil
         Gen1AiRecordingManager.shared.stop()
@@ -5755,6 +5816,7 @@ final class AstraA1BleManager: NSObject, ObservableObject {
                     routeGen1Voice(gen1TranslationRouter.onBusy())
                 }
                 if frame.command == Gen1Commands.aiRecord {
+                    clearAIRecordingRequest()
                     Gen1AiRecordingManager.shared.stop()
                     isAIRecording = false
                 }
@@ -5864,8 +5926,12 @@ final class AstraA1BleManager: NSObject, ObservableObject {
                 }
             case Gen1Commands.aiRecord:
                 guard let status = payload.first else { continue }
-                if status == 1 { isAIRecording = Gen1AiRecordingManager.shared.start() }
-                else if status == 0 || status == 2 { finishGen1Recording() }
+                if status == 1 {
+                    isAIRecording = Gen1AiRecordingManager.shared.start()
+                    if isAIRecording, aiRecordingRequestedState == true { clearAIRecordingRequest() }
+                } else if status == 0 || status == 2 {
+                    finishGen1Recording()
+                }
             case Gen1Commands.pcmAudio:
                 if !Gen1AiRecordingManager.shared.appendPCM(payload), isAIRecording {
                     isAIRecording = false
@@ -7504,6 +7570,14 @@ final class AstraA1BleManager: NSObject, ObservableObject {
             DebugLogStore.logBLEReceived(data)
         }
 
+        if command == "airecordst" {
+            DebugLogStore.logBLEReceived(data)
+            if deviceGeneration == .gen2, let recording = AstraA1BleProtocol.parseAIRecordingState(data) {
+                applyAIRecordingState(recording)
+            }
+            return
+        }
+
         // 识图大数据包：对齐安卓，只记长度/命令，禁止整包 hex（主线程打满会拖垮收包）。
         if command == "imgrecdata" || command == "imgrecrsp0" {
             print("\(logTag) notify command=\(command) bytes=\(data.count)")
@@ -7685,14 +7759,6 @@ final class AstraA1BleManager: NSObject, ObservableObject {
                     pendingRecordingImportFileCount = count
                 }
                 persistPendingRecordingCount(pendingRecordingImportFileCount)
-                if info.hasNew {
-                    isAIRecording = false
-                    finishRuntimeOperationIfNeeded(
-                        expected: .voiceRecording,
-                        fallback: .unknown,
-                        reason: "ai-record-file-ready"
-                    )
-                }
                 print("\(logTag) hasnewfile recording hasNew=\(info.hasNew) fileCount=\(info.fileCount) pendingRecording=\(pendingRecordingImportFileCount)")
             } else {
                 pendingImportFileCount = info.hasNew ? max(0, info.fileCount) : 0

@@ -212,6 +212,7 @@ final class BluetoothOtaUpgradeManager: ObservableObject {
         if let gen1FirmwarePhase {
             switch gen1FirmwarePhase {
             case .checkingBattery: return L10n.t("正在检查眼镜电量...", "Checking the glasses battery...")
+            case .waitingForStandby: return L10n.t("正在等待眼镜就绪...", "Waiting for the glasses to be ready...")
             case .provisioningWifi(let attempt): return L10n.t("正在为眼镜连接 Wi-Fi（\(attempt)/2）...", "Connecting glasses to Wi-Fi (\(attempt)/2)...")
             case .diagnosingWifi: return L10n.t("正在读取眼镜配网结果...", "Reading glasses Wi-Fi diagnostics...")
             case .awaitingWifiConfirmation: return L10n.t("Wi-Fi 配网成功，请确认后开始升级", "Wi-Fi configured. Confirm to start the update")
@@ -254,7 +255,7 @@ final class BluetoothOtaUpgradeManager: ObservableObject {
         guard isGen1Upgrade else { return state.overallProgress }
         if let gen1FirmwarePhase {
             switch gen1FirmwarePhase {
-            case .checkingBattery: return 1
+            case .checkingBattery, .waitingForStandby: return 1
             case .provisioningWifi, .diagnosingWifi, .awaitingWifiConfirmation: return 5
             case .upgrading(let percent): return 10 + min(85, max(0, percent) * 85 / 100)
             case .restarting, .verifyingVersion: return 95
@@ -1070,6 +1071,7 @@ final class BluetoothOtaUpgradeManager: ObservableObject {
                     }
                 },
                 isConnected: { ble.isReady && ble.deviceBluetoothIdentifier == identity.targetID.uuidString },
+                preparationStatus: { ble.gen1FirmwarePreparationStatus },
                 reconnect: { ble.ensureConnected(reason: "gen1-ota-version-verification") },
                 changed: { phase in
                     self.gen1FirmwarePhase = phase
@@ -1097,6 +1099,8 @@ final class BluetoothOtaUpgradeManager: ObservableObject {
                     DebugLogStore.logWiFi("主固件升级：已取消", detail: "diagnosticID=\(diagnosticID) firmwareStartNotSent=true")
                 case .batteryUnknown:
                     state = .failed(L10n.t("未能读取眼镜电量，请重新连接后再升级", "Could not read glasses battery. Reconnect before updating."))
+                case .deviceNotReady:
+                    state = .failed(L10n.t("设备尚未就绪，请稍后再试", "Device not ready. Please try again later"))
                 case .batteryLow(let percent):
                     let minimum = FirmwareUpgradeBatteryPolicy.gen1MinimumPercent
                     state = .failed(L10n.t("眼镜电量不足（当前\(percent)%），请充电至 \(minimum)% 或以上再升级。", "Glasses battery is too low (\(percent)%). Charge to at least \(minimum)% before updating."))

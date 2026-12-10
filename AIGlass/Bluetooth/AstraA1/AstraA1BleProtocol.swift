@@ -169,6 +169,18 @@ enum AstraA1BleProtocol {
         buildPacket(command: "airecord00", payload: Data([enable ? 0x01 : 0x00]))
     }
 
+    /// airecordst reports both hardware-initiated and App-initiated recording.
+    static func parseAIRecordingState(_ data: Data) -> Bool? {
+        guard parseCommandHeader(from: data) == "airecordst",
+              let length = declaredPayloadLength(data), length > 0,
+              data.count >= 12 + length else { return nil }
+        switch data[12] {
+        case 0: return false
+        case 1: return true
+        default: return nil
+        }
+    }
+
     // MARK: - 音效模式（seteqmode0 / geteqmode0 / eqmodersp0）
 
     /// 设置 EQ 音效：0=标准，1=澎湃，2=静谧。
