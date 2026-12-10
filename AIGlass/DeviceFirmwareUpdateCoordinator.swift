@@ -86,34 +86,46 @@ final class DeviceFirmwareUpdateCoordinator: ObservableObject {
            (record.permitsLoaderRecovery(savedID: identifier, accountID: ble.gen1ImportAccount(for: identifier))
             || (ble.isDeviceAvailable && ble.deviceGeneration == .gen1G5K61
                 && ble.deviceBluetoothIdentifier == identifier.uuidString)) {
-            // Advertise a newer package only after reading the normal BLE version.
-            // The transport still checks the SDK mode before submitting the image.
+            // A readable normal-service version is authoritative. Compare the current
+            // server offer with that version, and never fall back to an older recovery
+            // record when the server no longer offers its saved target.
+            var canUseSavedRecoveryOffer = true
             if ble.isDeviceAvailable, ble.deviceGeneration == .gen1G5K61,
                ble.deviceBluetoothIdentifier == identifier.uuidString {
                 guard !ble.isQueryingDeviceVersionsAndStorage, !ble.isQueryingAboutDeviceInfo else { return }
                 if !ble.deviceVersionQueryFailed,
                    let currentVersion = ble.deviceVersion2800?.trimmingCharacters(in: .whitespacesAndNewlines),
-                   let userInfo = authSession.userInfo {
-                    let sn = ble.deviceSN?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                    let keys = [sn, identifier.uuidString].filter { !$0.isEmpty }
-                    if let serverInfo = lookupOTA(userInfo.bluetoothBySerialNumber, keys: keys),
-                       FirmwareVersionComparator.isServerVersionNewer(serverInfo.version, than: record.version),
-                       let offer = makeOffer(serialNumber: identifier.uuidString, currentVersion: currentVersion, serverInfo: serverInfo) {
-                        bluetoothUpdate = offer
-                        firmwareUpdate = nil
-                        return
+                   !currentVersion.isEmpty,
+                   !FirmwareVersionComparator.isPlaceholderVersion(currentVersion) {
+                    canUseSavedRecoveryOffer = false
+                    DebugLogStore.logBLEEvent(
+                        "Gen1 Bluetooth OTA recovery offer suppressed",
+                        detail: "target=\(identifier.uuidString) savedTarget=\(record.version) actualVersion=\(currentVersion)"
+                    )
+                    if let userInfo = authSession.userInfo {
+                        let sn = ble.deviceSN?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                        let keys = [sn, identifier.uuidString].filter { !$0.isEmpty }
+                        if let serverInfo = lookupOTA(userInfo.bluetoothBySerialNumber, keys: keys),
+                           let offer = makeOffer(serialNumber: identifier.uuidString, currentVersion: currentVersion, serverInfo: serverInfo) {
+                            bluetoothUpdate = offer
+                            firmwareUpdate = nil
+                            return
+                        }
                     }
                 }
             }
-            let recoveryInfo = DeviceOTAInfo(version: record.version, downloadURL: record.downloadURL, content: record.content)
-            bluetoothUpdate = UpdateOffer(
-                serialNumber: identifier.uuidString,
-                currentVersion: ble.deviceVersion2800 ?? "",
-                serverInfo: recoveryInfo, isGen1BluetoothRecovery: true
-            )
-            firmwareUpdate = nil
-            return
+            if canUseSavedRecoveryOffer {
+                let recoveryInfo = DeviceOTAInfo(version: record.version, downloadURL: record.downloadURL, content: record.content)
+                bluetoothUpdate = UpdateOffer(
+                    serialNumber: identifier.uuidString,
+                    currentVersion: ble.deviceVersion2800 ?? "",
+                    serverInfo: recoveryInfo, isGen1BluetoothRecovery: true
+                )
+                firmwareUpdate = nil
+                return
+            }
         }
+
         guard !ble.isQueryingDeviceVersionsAndStorage, !ble.isQueryingAboutDeviceInfo else { return }
         // 保留导航节点，避免读取失败弹回详情页；页面负责禁用升级入口。
         guard !ble.deviceVersionQueryFailed else { return }
