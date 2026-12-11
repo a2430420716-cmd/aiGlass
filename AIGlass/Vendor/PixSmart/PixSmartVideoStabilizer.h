@@ -15,15 +15,17 @@ typedef void (^PixSmartVideoCompletionBlock)(BOOL success, NSString *_Nullable e
 
 + (void)stabilizeVideoAtURL:(NSURL *)inputURL
                   outputURL:(NSURL *)outputURL
+               serialNumber:(NSString *)serialNumber
                    progress:(nullable PixSmartVideoProgressBlock)progress
                  completion:(PixSmartVideoCompletionBlock)completion;
 
 /// First-generation Android profile. The existing entry point remains Gen2.
 + (PixSmartVideoStabilizationTask *)stabilizeGen1VideoAtURL:(NSURL *)inputURL
                     outputURL:(NSURL *)outputURL
+                 serialNumber:(NSString *)serialNumber
                      progress:(nullable PixSmartVideoProgressBlock)progress
                    completion:(PixSmartVideoCompletionBlock)completion
-    NS_SWIFT_NAME(stabilizeGen1Video(at:outputURL:progress:completion:));
+    NS_SWIFT_NAME(stabilizeGen1Video(at:outputURL:serialNumber:progress:completion:));
 
 @end
 

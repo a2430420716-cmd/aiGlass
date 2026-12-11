@@ -455,6 +455,7 @@ final class MediaImportManager: ObservableObject {
         }
 
         let startedAt = Date()
+        let hardwareSerialNumber = ble.deviceSN
         let diagnostics = ImportDiagnosticContext(kind: "album", ble: ble)
         diagnostics.log(
             "相册导入：开始 Wi-Fi 流程",
@@ -468,8 +469,8 @@ final class MediaImportManager: ObservableObject {
         defer { backgroundExecution.end() }
 
         do {
-            // 进热点前鉴权（需公网）。CheckLicense 参数与 demo 一致传空串。
-            PixSmartEIS.prewarmLicense()
+            // 进热点前使用当前眼镜硬件 SN 鉴权，避免切换热点后丢失 BLE 信息。
+            PixSmartEIS.prewarmLicense(serialNumber: hardwareSerialNumber)
 
             state = .openingWifi
             print("\(logTag) Step1: toopenwifi → wificonfig")
@@ -566,7 +567,7 @@ final class MediaImportManager: ObservableObject {
 
                 try Task.checkCancellation()
                 do {
-                    let item = try await library.importOriginal(data: data, fileName: name)
+                    let item = try await library.importOriginal(data: data, fileName: name, serialNumber: hardwareSerialNumber)
                     importedNames.append(name)
                     filesToDeleteOnDevice.append(name)
                     print("\(logTag) imported \(name) bytes=\(data.count)，稍后统一删设备文件")
@@ -711,6 +712,7 @@ final class MediaImportManager: ObservableObject {
         _ entry: Gen1ImportInbox.Entry,
         inbox: Gen1ImportInbox,
         library: MediaLibrary,
+        serialNumber: String?,
         autoSave: Bool,
         validateOwnership: () throws -> Void
     ) async throws -> StoredMediaItem {
@@ -725,7 +727,12 @@ final class MediaImportManager: ObservableObject {
             account: entry.accountID, device: entry.targetID.uuidString)
         let item: StoredMediaItem
         do {
-            item = try await library.importGen1Original(fileURL: inbox.fileURL(for: entry), fileName: entry.fileName, watermark: watermark)
+            item = try await library.importGen1Original(
+                fileURL: inbox.fileURL(for: entry),
+                fileName: entry.fileName,
+                serialNumber: serialNumber,
+                watermark: watermark
+            )
         } catch {
             try validateOwnership()
             if error is CancellationError { throw error }
@@ -811,7 +818,14 @@ final class MediaImportManager: ObservableObject {
                 try checkOwnership()
                 state = .downloading(current: index + 1, total: entries.count, fileName: entry.fileName)
                 do {
-                    _ = try await commitGen1File(entry, inbox: inbox, library: library, autoSave: autoSave, validateOwnership: checkOwnership)
+                    _ = try await commitGen1File(
+                        entry,
+                        inbox: inbox,
+                        library: library,
+                        serialNumber: ble.deviceSN ?? ble.cachedHardwareSN(forSerialNumber: targetID.uuidString),
+                        autoSave: autoSave,
+                        validateOwnership: checkOwnership
+                    )
                     importedNames.append(entry.fileName)
                 } catch {
                     try checkOwnership()
@@ -894,7 +908,7 @@ final class MediaImportManager: ObservableObject {
         let previousIdle = UIApplication.shared.isIdleTimerDisabled
         UIApplication.shared.isIdleTimerDisabled = true
         let startedAt = Date()
-        let deviceSN = ble.deviceSN
+        let deviceSN = ble.deviceSN ?? identity.hardwareSN
         let hotspot = Gen1HotspotSession(ble: ble, identity: identity)
         let interruptionProtection = Gen1ImportInterruptionProtection()
         defer { interruptionProtection.end() }
@@ -947,7 +961,7 @@ final class MediaImportManager: ObservableObject {
             // phone's normal network, before switching to the glasses' local AP.
             if PixSmartVideoEIS.gen1StabilizationEnabled {
                 let licensed = await Task.detached(priority: .utility) {
-                    PixSmartImageStabilizer.prewarmLicense()
+                    PixSmartEIS.prewarmLicense(serialNumber: deviceSN)
                 }.value
                 diagnostics.log("视频防抖预鉴权结束", detail: "licensed=\(licensed); failure_keeps_original_video")
             } else {
@@ -961,7 +975,14 @@ final class MediaImportManager: ObservableObject {
                 try checkTarget()
                 state = .downloading(current: index + 1, total: recovered.count, fileName: entry.fileName)
                 do {
-                    _ = try await commitGen1File(entry, inbox: inbox, library: library, autoSave: autoSave, validateOwnership: checkTarget)
+                    _ = try await commitGen1File(
+                        entry,
+                        inbox: inbox,
+                        library: library,
+                        serialNumber: deviceSN,
+                        autoSave: autoSave,
+                        validateOwnership: checkTarget
+                    )
                     importedNames.append(entry.fileName)
                 } catch { record(entry.fileName, index: index + 1, total: recovered.count, stage: "localRecovery", error: error) }
             }
@@ -1168,7 +1189,14 @@ final class MediaImportManager: ObservableObject {
                     return (active, attempts)
                 }
                 do {
-                    _ = try await commitGen1File(entry, inbox: inbox, library: library, autoSave: autoSave, validateOwnership: checkTarget)
+                    _ = try await commitGen1File(
+                        entry,
+                        inbox: inbox,
+                        library: library,
+                        serialNumber: deviceSN,
+                        autoSave: autoSave,
+                        validateOwnership: checkTarget
+                    )
                     importedNames.append(name)
                 } catch { record(name, index: index + 1, total: listedNames.count, stage: "importToLibrary", error: error) }
                 processingRecovery.cancel()

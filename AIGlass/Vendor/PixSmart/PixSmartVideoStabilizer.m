@@ -44,6 +44,7 @@
 
 + (void)stabilizeVideoAtURL:(NSURL *)inputURL
                 outputURL:(NSURL *)outputURL
+             serialNumber:(NSString *)serialNumber
      useGen1Configuration:(BOOL)useGen1Configuration
          cancellationTask:(nullable PixSmartVideoStabilizationTask *)cancellationTask
                  progress:(nullable PixSmartVideoProgressBlock)progress
@@ -64,25 +65,28 @@
 
 + (void)stabilizeVideoAtURL:(NSURL *)inputURL
                   outputURL:(NSURL *)outputURL
+               serialNumber:(NSString *)serialNumber
                    progress:(PixSmartVideoProgressBlock)progress
                  completion:(PixSmartVideoCompletionBlock)completion {
-    [self stabilizeVideoAtURL:inputURL outputURL:outputURL useGen1Configuration:NO cancellationTask:nil progress:progress completion:completion];
+    [self stabilizeVideoAtURL:inputURL outputURL:outputURL serialNumber:serialNumber useGen1Configuration:NO cancellationTask:nil progress:progress completion:completion];
 }
 
 + (PixSmartVideoStabilizationTask *)stabilizeGen1VideoAtURL:(NSURL *)inputURL
                     outputURL:(NSURL *)outputURL
+                 serialNumber:(NSString *)serialNumber
                      progress:(PixSmartVideoProgressBlock)progress
                    completion:(PixSmartVideoCompletionBlock)completion {
     PixSmartVideoStabilizationTask *task = [[PixSmartVideoStabilizationTask alloc] init];
     // License activation can involve network I/O; a local recovery must not block UI.
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-        [self stabilizeVideoAtURL:inputURL outputURL:outputURL useGen1Configuration:YES cancellationTask:task progress:progress completion:completion];
+        [self stabilizeVideoAtURL:inputURL outputURL:outputURL serialNumber:serialNumber useGen1Configuration:YES cancellationTask:task progress:progress completion:completion];
     });
     return task;
 }
 
 + (void)stabilizeVideoAtURL:(NSURL *)inputURL
                 outputURL:(NSURL *)outputURL
+             serialNumber:(NSString *)serialNumber
      useGen1Configuration:(BOOL)useGen1Configuration
          cancellationTask:(PixSmartVideoStabilizationTask *)cancellationTask
                  progress:(PixSmartVideoProgressBlock)progress
@@ -94,7 +98,7 @@
         completion(NO, @"视频防抖任务已取消");
         return;
     }
-    if (![PixSmartImageStabilizer isAvailable]) {
+    if (![PixSmartImageStabilizer isAvailableForSerialNumber:serialNumber]) {
         completion(NO, @"PixSmart 鉴权失败");
         return;
     }

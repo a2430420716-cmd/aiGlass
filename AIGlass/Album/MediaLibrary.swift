@@ -97,7 +97,7 @@ final class MediaLibrary: ObservableObject {
     }
 
     @discardableResult
-    func importOriginal(data: Data, fileName: String) async throws -> StoredMediaItem {
+    func importOriginal(data: Data, fileName: String, serialNumber: String?) async throws -> StoredMediaItem {
         ensureDirectories()
         let id = UUID()
         let isVideo = Self.isVideoFile(fileName)
@@ -142,7 +142,8 @@ final class MediaLibrary: ObservableObject {
 
             let stabilized = await PixSmartVideoEIS.stabilizeVideo(
                 from: tempURL,
-                to: stabilizedURL
+                to: stabilizedURL,
+                serialNumber: serialNumber
             )
             if stabilized {
                 await Self.logVideoDuration(url: stabilizedURL, fileName: fileName, stage: "stabilized")
@@ -179,7 +180,7 @@ final class MediaLibrary: ObservableObject {
         } else {
             var photoData = try MediaOrientationFixer.rotateImageDataCounterClockwise90(data, fileName: fileName)
             // 旋转后再做 PixSmart 纯图像 EIS 防抖；失败则保留旋转结果。
-            photoData = PixSmartEIS.stabilizePhotoData(photoData)
+            photoData = PixSmartEIS.stabilizePhotoData(photoData, serialNumber: serialNumber)
             // EIS 后再按眼镜设置叠加图片水印。
             photoData = PhotoWatermarkApplier.applyIfNeeded(photoData, capturedAt: Date())
             try photoData.write(to: originalURL, options: .atomic)
@@ -210,7 +211,12 @@ final class MediaLibrary: ObservableObject {
     /// The coordinator supplies a fully downloaded file at a unique, stable inbox
     /// path. Retries reuse its album ID, including after a crash or Photos failure.
     @discardableResult
-    func importGen1Original(fileURL: URL, fileName: String, watermark: PhotoWatermarkConfiguration? = nil) async throws -> StoredMediaItem {
+    func importGen1Original(
+        fileURL: URL,
+        fileName: String,
+        serialNumber: String?,
+        watermark: PhotoWatermarkConfiguration? = nil
+    ) async throws -> StoredMediaItem {
         try Task.checkCancellation()
         let id = Gen1MediaStaging.sourceID(for: fileURL)
         if let existing = gen1ImportTasks[id] {
@@ -223,7 +229,7 @@ final class MediaLibrary: ObservableObject {
             }
         }
         let task = Task { @MainActor in
-            try await self.performGen1Import(fileURL: fileURL, fileName: fileName, watermark: watermark)
+            try await self.performGen1Import(fileURL: fileURL, fileName: fileName, serialNumber: serialNumber, watermark: watermark)
         }
         gen1ImportTasks[id] = (fileName, task)
         defer { gen1ImportTasks[id] = nil }
@@ -235,7 +241,7 @@ final class MediaLibrary: ObservableObject {
         }
     }
 
-    private func performGen1Import(fileURL: URL, fileName: String, watermark: PhotoWatermarkConfiguration?) async throws -> StoredMediaItem {
+    private func performGen1Import(fileURL: URL, fileName: String, serialNumber: String?, watermark: PhotoWatermarkConfiguration?) async throws -> StoredMediaItem {
         try Task.checkCancellation()
         let archive = gen1Archive
         // Large source copies and hashes must not block the UI. Nothing below may
@@ -293,7 +299,11 @@ final class MediaLibrary: ObservableObject {
                 source: source, stabilizedURL: stabilizedURL, output: temporary,
                 originalIsReadable: originalIsReadable,
                 stabilize: { input, output in
-                    let success = await PixSmartVideoEIS.stabilizeGen1Video(from: input, to: output)
+                    let success = await PixSmartVideoEIS.stabilizeGen1Video(
+                        from: input,
+                        to: output,
+                        serialNumber: serialNumber
+                    )
                     if success {
                         await Self.logVideoDuration(url: output, fileName: fileName, stage: "gen1_stabilized")
                     }

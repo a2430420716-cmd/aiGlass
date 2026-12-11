@@ -16,20 +16,21 @@ static NSString *const kPixSmartEISErrorDomain = @"PixSmartEIS";
 
 @implementation PixSmartImageStabilizer
 
-+ (BOOL)isAvailable {
++ (BOOL)isAvailableForSerialNumber:(NSString *)serialNumber {
 #if TARGET_OS_SIMULATOR
     return NO;
 #else
-    return [self ensureLicenseChecked];
+    return [self ensureLicenseCheckedForSerialNumber:serialNumber];
 #endif
 }
 
-+ (BOOL)prewarmLicense {
-    return [self isAvailable];
++ (BOOL)prewarmLicenseForSerialNumber:(NSString *)serialNumber {
+    return [self isAvailableForSerialNumber:serialNumber];
 }
 
 + (nullable NSData *)stabilizeImageData:(NSData *)imageData
                     compressionQuality:(CGFloat)quality
+                         serialNumber:(NSString *)serialNumber
                                  error:(NSError *__autoreleasing  _Nullable *)error {
 #if TARGET_OS_SIMULATOR
     if (error) {
@@ -53,6 +54,7 @@ static NSString *const kPixSmartEISErrorDomain = @"PixSmartEIS";
     dispatch_sync(glQueue, ^{
         resultData = [self stabilizeImageDataOnGLQueue:imageData
                                    compressionQuality:quality
+                                        serialNumber:serialNumber
                                                 error:&blockError];
     });
 
@@ -67,6 +69,7 @@ static NSString *const kPixSmartEISErrorDomain = @"PixSmartEIS";
 
 + (nullable NSData *)stabilizeImageDataOnGLQueue:(NSData *)imageData
                              compressionQuality:(CGFloat)quality
+                                  serialNumber:(NSString *)serialNumber
                                           error:(NSError *__autoreleasing  _Nullable *)error {
     if (imageData.length == 0) {
         if (error) {
@@ -77,7 +80,7 @@ static NSString *const kPixSmartEISErrorDomain = @"PixSmartEIS";
         return nil;
     }
 
-    if (![self ensureLicenseChecked]) {
+    if (![self ensureLicenseCheckedForSerialNumber:serialNumber]) {
         if (error) {
             *error = [NSError errorWithDomain:kPixSmartEISErrorDomain
                                          code:-2
@@ -371,13 +374,14 @@ static NSString *const kPixSmartEISErrorDomain = @"PixSmartEIS";
 
 #if !TARGET_OS_SIMULATOR
 
-+ (BOOL)ensureLicenseChecked {
++ (BOOL)ensureLicenseCheckedForSerialNumber:(NSString *)serialNumber {
     static NSLock *lock;
-    static BOOL licensed = NO;
+    static NSMutableSet<NSString *> *licensedSerialNumbers;
     static dispatch_once_t lockOnce;
     dispatch_once(&lockOnce, ^{
         lock = [[NSLock alloc] init];
-        // 清掉旧版误存的失败 license_data（传给 serialNumber 会 SIGABRT）。
+        licensedSerialNumbers = [NSMutableSet set];
+        // 清掉旧版误存的失败 license_data，避免它干扰新 SN 鉴权。
         NSArray *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
         NSString *bad = [docs.firstObject stringByAppendingPathComponent:@"SXS_VideoStabilizePv_IOS_Activation.data"];
         if ([[NSFileManager defaultManager] fileExistsAtPath:bad]) {
@@ -386,8 +390,15 @@ static NSString *const kPixSmartEISErrorDomain = @"PixSmartEIS";
         }
     });
 
+    NSString *normalizedSerialNumber = [serialNumber stringByTrimmingCharactersInSet:
+        [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (normalizedSerialNumber.length == 0) {
+        AIGlassDebugLog(@"[PixSmartEIS] license check skipped: device serial number missing");
+        return NO;
+    }
+
     [lock lock];
-    if (licensed) {
+    if ([licensedSerialNumbers containsObject:normalizedSerialNumber]) {
         [lock unlock];
         return YES;
     }
@@ -399,15 +410,14 @@ static NSString *const kPixSmartEISErrorDomain = @"PixSmartEIS";
         return NO;
     }
 
-    // 与 demo 完全一致：serialNumber / expireDate 都传空串。
-    // 成功后 SDK 自己在 Documents 写 _Info.data，下次空串也能过。
     PIXSMART_VS_PV_TOKEN_RESULT result;
     memset(&result, 0, sizeof(result));
-    PixSmartVsPvCheckLicense(path.UTF8String, "", "", &result);
+    PixSmartVsPvCheckLicense(path.UTF8String, normalizedSerialNumber.UTF8String, "", &result);
 
-    licensed = (result.result == 0);
-    AIGlassDebugLog(@"[PixSmartEIS] license result=%d sn=%s exp=%s",
-          result.result, result.sn, result.expiringDate);
+    BOOL licensed = (result.result == 0);
+    if (licensed) [licensedSerialNumbers addObject:normalizedSerialNumber];
+    AIGlassDebugLog(@"[PixSmartEIS] license result=%d exp=%s",
+          result.result, result.expiringDate);
     if (!licensed) {
         AIGlassDebugLog(@"[PixSmartEIS] auth failed code=%d ( -21 = need online activate once )", result.result);
     } else {

@@ -6,7 +6,8 @@ enum PixSmartVideoEIS {
     /// Enable Gen1 stabilization and its import-time license preflight.
     static let gen1StabilizationEnabled = true
     /// Explicit entry point prevents a Gen1 import from inheriting Gen2 parameters.
-    static func stabilizeGen1Video(from inputURL: URL, to outputURL: URL) async -> Bool {
+    static func stabilizeGen1Video(from inputURL: URL, to outputURL: URL, serialNumber: String?) async -> Bool {
+        guard let serialNumber, !serialNumber.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
         guard gen1StabilizationEnabled else {
             DebugLogStore.logWiFi("临时测试版跳过视频防抖", detail: "file=\(inputURL.lastPathComponent) stabilizationEnabled=false rotationEnabled=true audioPreserved=true testVariant=gen1-no-eis")
             return false
@@ -32,6 +33,7 @@ enum PixSmartVideoEIS {
                 let task = PixSmartVideoStabilizer.stabilizeGen1Video(
                     at: inputURL,
                     outputURL: outputURL,
+                    serialNumber: serialNumber,
                     progress: { current, total in
                         guard total > 0, current > 0 else { return }
                         let percent = min(99, current * 100 / total)
@@ -55,13 +57,15 @@ enum PixSmartVideoEIS {
         }
     }
 
-    static func stabilizeVideo(from inputURL: URL, to outputURL: URL) async -> Bool {
+    static func stabilizeVideo(from inputURL: URL, to outputURL: URL, serialNumber: String?) async -> Bool {
+        guard let serialNumber, !serialNumber.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
         try? FileManager.default.removeItem(at: outputURL)
 
         return await withCheckedContinuation { continuation in
             PixSmartVideoStabilizer.stabilizeVideo(
                 at: inputURL,
                 outputURL: outputURL,
+                serialNumber: serialNumber,
                 progress: { current, total in
                     guard total > 0, current > 0 else { return }
                     let percent = min(99, current * 100 / total)
