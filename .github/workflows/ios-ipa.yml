@@ -19,7 +19,7 @@ permissions:
 
 jobs:
   ipa:
-    runs-on: xcode-27-xlarge
+    runs-on: xcode-27
     timeout-minutes: 60
     env:
       EXPORT_METHOD: ${{ inputs.export_method }}
@@ -134,7 +134,7 @@ jobs:
       - name: 上传安装包
         uses: actions/upload-artifact@v4
         with:
-          name: MOCO AI-1.1.9-204-${{ inputs.export_method }}
+          name: MOCO AI-1.1.9-205-${{ inputs.export_method }}
           path: build/ipa/*.ipa
           if-no-files-found: error
           retention-days: 7

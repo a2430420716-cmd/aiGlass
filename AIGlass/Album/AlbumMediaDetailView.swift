@@ -2,8 +2,58 @@ import AVKit
 import SwiftUI
 
 struct AlbumMediaDetailView: View {
-    let item: StoredMediaItem
+    private let items: [StoredMediaItem]
+    @State private var selectedItemID: UUID
     @Environment(\.dismiss) private var dismiss
+
+    init(item: StoredMediaItem, items: [StoredMediaItem]) {
+        let photos = items.filter { !$0.isVideo }
+        if item.isVideo || !photos.contains(where: { $0.id == item.id }) {
+            self.items = [item]
+        } else {
+            self.items = photos
+        }
+        _selectedItemID = State(initialValue: item.id)
+    }
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+
+            if let item = items.first, item.isVideo {
+                AlbumMediaDetailPage(item: item)
+            } else {
+                TabView(selection: $selectedItemID) {
+                    ForEach(items) { item in
+                        AlbumMediaDetailPage(item: item)
+                            .tag(item.id)
+                    }
+                }
+                .tabViewStyle(.page(indexDisplayMode: .never))
+                .ignoresSafeArea()
+            }
+        }
+        .overlay(alignment: .topLeading) {
+            Button {
+                dismiss()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 36, height: 36)
+                    .background(Color.black.opacity(0.45))
+                    .clipShape(Circle())
+                    .frame(width: 44, height: 44)
+            }
+            .accessibilityLabel(L10n.t("关闭", "Close"))
+            .padding(.leading, 16)
+            .padding(.top, 12)
+        }
+    }
+}
+
+private struct AlbumMediaDetailPage: View {
+    let item: StoredMediaItem
     @State private var player: AVPlayer?
     @State private var playerItemID: UUID?
     @State private var playbackError: String?
@@ -42,20 +92,6 @@ struct AlbumMediaDetailView: View {
                     .padding(.horizontal, 16)
                     .padding(.bottom, 16)
             }
-        }
-        .overlay(alignment: .topLeading) {
-            Button {
-                dismiss()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 36, height: 36)
-                    .background(Color.black.opacity(0.45))
-                    .clipShape(Circle())
-            }
-            .padding(.leading, 16)
-            .padding(.top, 12)
         }
         .onAppear {
             if item.isVideo {

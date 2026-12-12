@@ -22,6 +22,13 @@ struct AlbumSection: Identifiable {
     let items: [StoredMediaItem]
 }
 
+private struct AlbumMediaDetailSelection: Identifiable {
+    let item: StoredMediaItem
+    let items: [StoredMediaItem]
+
+    var id: UUID { item.id }
+}
+
 struct AlbumView: View {
     @Binding var showsTabBar: Bool
     @EnvironmentObject private var pairingCoordinator: PairingCoordinator
@@ -32,7 +39,7 @@ struct AlbumView: View {
     @State private var selectedFilter: AlbumFilter = .all
     @State private var isSelectionMode = false
     @State private var selectedItemIDs: Set<UUID> = []
-    @State private var selectedDetailItem: StoredMediaItem?
+    @State private var selectedDetailItem: AlbumMediaDetailSelection?
     @State private var navigateToGlassesSettings = false
     @State private var settingsAlertMessage: String?
     @State private var importErrorMessage: String?
@@ -131,8 +138,8 @@ struct AlbumView: View {
         .onChangeCompat(of: pairingCoordinator.astraA1BleManager.savedPeripheralUUIDString) { _ in
             importManager.refreshGen1Recovery(ble: pairingCoordinator.astraA1BleManager)
         }
-        .fullScreenCover(item: $selectedDetailItem) { item in
-            AlbumMediaDetailView(item: item)
+        .fullScreenCover(item: $selectedDetailItem) { selection in
+            AlbumMediaDetailView(item: selection.item, items: selection.items)
         }
         .onChangeCompat(of: importManager.state) { newState in
             if case .completed(let imported, let failedPhotos, let failedVideos) = newState {
@@ -632,7 +639,7 @@ struct AlbumView: View {
             .buttonStyle(.plain)
         } else {
             Button {
-                selectedDetailItem = item
+                selectedDetailItem = AlbumMediaDetailSelection(item: item, items: visibleItems)
             } label: {
                 content
             }
