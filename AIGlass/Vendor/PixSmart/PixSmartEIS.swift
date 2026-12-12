@@ -19,8 +19,7 @@ enum PixSmartEIS {
             let stabilized = try PixSmartImageStabilizer.stabilizeImageData(
                 data,
                 compressionQuality: quality,
-                serialNumber: serialNumber,
-                error: nil
+                serialNumber: serialNumber
             )
             return stabilized
         } catch {
