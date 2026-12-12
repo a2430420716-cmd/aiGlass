@@ -15,16 +15,10 @@ enum PixSmartEIS {
     /// 对照片数据做 EIS；失败则返回原始 data。
     static func stabilizePhotoData(_ data: Data, serialNumber: String?, quality: CGFloat = 0.92) -> Data {
         guard let serialNumber else { return data }
-        do {
-            let stabilized = try PixSmartImageStabilizer.stabilizeImageData(
-                data,
-                compressionQuality: quality,
-                serialNumber: serialNumber
-            )
-            return stabilized
-        } catch {
-            print("[PixSmartEIS] skip: \(error.localizedDescription)")
-            return data
-        }
+        return PixSmartImageStabilizer.stabilizeImageData(
+            data,
+            compressionQuality: quality,
+            serialNumber: serialNumber
+        ) ?? data
     }
 }

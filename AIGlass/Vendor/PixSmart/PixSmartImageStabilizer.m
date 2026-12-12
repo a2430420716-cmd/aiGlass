@@ -30,6 +30,16 @@ static NSString *const kPixSmartEISErrorDomain = @"PixSmartEIS";
 
 + (nullable NSData *)stabilizeImageData:(NSData *)imageData
                     compressionQuality:(CGFloat)quality
+                         serialNumber:(NSString *)serialNumber {
+    NSError *error = nil;
+    return [self stabilizeImageData:imageData
+                 compressionQuality:quality
+                      serialNumber:serialNumber
+                              error:&error];
+}
+
++ (nullable NSData *)stabilizeImageData:(NSData *)imageData
+                    compressionQuality:(CGFloat)quality
                          serialNumber:(NSString *)serialNumber
                                  error:(NSError *__autoreleasing  _Nullable *)error {
 #if TARGET_OS_SIMULATOR

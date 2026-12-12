@@ -15,6 +15,12 @@ NS_ASSUME_NONNULL_BEGIN
 
 /// 对 JPEG/PNG 图片数据做 EIS。失败返回 nil（调用方应回退原图）。
 + (nullable NSData *)stabilizeImageData:(NSData *)imageData
+                    compressionQuality:(CGFloat)quality
+                         serialNumber:(NSString *)serialNumber
+    NS_SWIFT_NAME(stabilizeImageData(_:compressionQuality:serialNumber:));
+
+/// 对 JPEG/PNG 图片数据做 EIS，并返回详细错误。
++ (nullable NSData *)stabilizeImageData:(NSData *)imageData
                           compressionQuality:(CGFloat)quality
                                serialNumber:(NSString *)serialNumber
                                        error:(NSError * _Nullable * _Nullable)error
