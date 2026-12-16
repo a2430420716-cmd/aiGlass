@@ -166,7 +166,7 @@ struct AIChatView: View {
 
     private func openSettings() {
         guard pairingCoordinator.astraA1BleManager.isDeviceAvailable else {
-            settingsAlertMessage = L10n.t("请先连接设备", "Please connect your device first")
+            settingsAlertMessage = L10n.connectDeviceFirst
             return
         }
         guard connectedSettingsDevice != nil else {

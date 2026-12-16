@@ -510,7 +510,7 @@ enum AstraA1BleProtocol {
             case .standby, .unknown: return nil
             case .photoTaking: activity = L10n.t("正在拍照", "taking a photo")
             case .videoRecording: activity = L10n.t("正在录像", "already recording video")
-            case .voiceRecording: activity = L10n.t("正在录音", "recording audio")
+            case .voiceRecording: activity = L10n.t("录音中", "recording audio")
             case .fileImporting: activity = L10n.t("正在导入文件", "importing files")
             case .aiVisionOperating: activity = L10n.t("正在识图", "recognizing an image")
             case .firmwareUpgrading: activity = L10n.t("正在升级", "updating firmware")

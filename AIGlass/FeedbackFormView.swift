@@ -9,8 +9,7 @@ struct FeedbackFormView: View {
     @State private var feedbackText = ""
     @State private var selectedCategoryID: Int?
     @State private var contactInfo = ""
-    @State private var problemClasses: [ProblemClassItem] = []
-    @State private var isLoadingProblemClasses = false
+    @State private var problemClasses = ProblemClassItem.defaults
     @State private var mediaItems: [FeedbackMediaItem] = []
     @State private var showMediaSourceSheet = false
     @State private var pendingMediaPickerAction: FeedbackMediaPickerAction?
@@ -262,11 +261,13 @@ struct FeedbackFormView: View {
             return
         }
 
-        isLoadingProblemClasses = true
-        defer { isLoadingProblemClasses = false }
-
         do {
-            problemClasses = try await ProblemService.fetchProblemClass(token: token)
+            let categories = try await ProblemService.fetchProblemClass(token: token)
+            guard !Task.isCancelled, !categories.isEmpty else { return }
+            problemClasses = categories
+            if let selectedCategoryID, !categories.contains(where: { $0.id == selectedCategoryID }) {
+                self.selectedCategoryID = nil
+            }
         } catch {
             print("[get_problem_class] failed: \(error.localizedDescription)")
         }
@@ -341,14 +342,7 @@ struct FeedbackFormView: View {
         VStack(alignment: .leading, spacing: 12) {
             FormSectionTitle(title: L10n.t("问题分类", "Category"))
 
-            if isLoadingProblemClasses, problemClasses.isEmpty {
-                ProgressView()
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.vertical, 8)
-            } else if !problemClasses.isEmpty {
-                // 标签可多行换行；单个标签文字单行，框随文字变宽
-                categoryChips
-            }
+            categoryChips
         }
     }
 
@@ -359,7 +353,7 @@ struct FeedbackFormView: View {
                     focusedField = nil
                     selectedCategoryID = selectedCategoryID == category.id ? nil : category.id
                 } label: {
-                    Text(category.className)
+                    Text(category.localizedName)
                         .font(AppTheme.notoSansSC(size: 14, weight: .regular))
                         .foregroundStyle(AppTheme.primaryText)
                         .lineLimit(1)
@@ -491,6 +485,7 @@ struct FeedbackFormView: View {
 
         guard !isSubmitting else { return }
 
+        let classID = selectedCategoryID
         focusedField = nil
         isSubmitting = true
         submitTask = Task {
@@ -523,7 +518,7 @@ struct FeedbackFormView: View {
 
             do {
                 try await ProblemService.submitProblem(
-                    classID: selectedCategoryID,
+                    classID: classID,
                     content: content,
                     information: information,
                     files: files,

@@ -3582,6 +3582,7 @@ final class AstraA1BleManager: NSObject, ObservableObject {
     private var homePhotoAttemptID: UUID?
     private var homePhotoObservedTaking = false
     private var homePhotoConfirmationTimedOut = false
+    private var homePhotoLowBatteryNoticeShown = false
     private var homePhotoBaselineCount = 0
 
     var isPhotoPendingForAlbumImport: Bool {
@@ -3614,6 +3615,7 @@ final class AstraA1BleManager: NSObject, ObservableObject {
         homePhotoAttemptID = UUID()
         homePhotoObservedTaking = false
         homePhotoConfirmationTimedOut = false
+        homePhotoLowBatteryNoticeShown = false
         homePhotoBaselineCount = pendingImportFileCount
         isTakingPhoto = true
         photoCompleted = false
@@ -3632,6 +3634,7 @@ final class AstraA1BleManager: NSObject, ObservableObject {
         scheduleHomePhotoConfirmationQuery()
         if isBatteryTooLowForMedia {
             // The command has already been queued; the glasses own rejection/beep.
+            homePhotoLowBatteryNoticeShown = true
             mediaActionAlertMessage = lowBatteryMediaMessage
         } else {
             mediaActionToastMessage = L10n.t("眼镜开始拍照，请从相册中导入", "Photo captured. \nPlease import it from your gallery.")
@@ -3699,7 +3702,9 @@ final class AstraA1BleManager: NSObject, ObservableObject {
     }
 
     private func startVideoRecordingFromHome() {
-        if let message = deviceRuntimeStatus.videoStartConflictMessage(isCallActive: hasActiveSystemCall) {
+        let hasAudioRecording = isDeviceAvailable && (isAIRecording || aiRecordingRequestedState == true)
+        let status: AstraA1BleProtocol.DeviceRuntimeStatus = hasAudioRecording ? .voiceRecording : deviceRuntimeStatus
+        if let message = status.videoStartConflictMessage(isCallActive: hasActiveSystemCall) {
             mediaActionToastMessage = message
             return
         }
@@ -3878,6 +3883,7 @@ final class AstraA1BleManager: NSObject, ObservableObject {
 
     private func finishPhotoCaptureSuccess(evidence: String) {
         guard isTakingPhoto else { return }
+        homePhotoLowBatteryNoticeShown = false
         if let id = homePhotoAttemptID { PhotoCaptureWatermarkStore.shared.confirm(id: id) }
         logPhotoCapture("completed", detail: "confirmed=true evidence=\(evidence)")
         homePhotoConfirmationQueryWorkItem?.cancel()
@@ -3932,6 +3938,7 @@ final class AstraA1BleManager: NSObject, ObservableObject {
         switch response.action {
         case .takePhoto:
             if response.result != .accepted {
+                homePhotoLowBatteryNoticeShown = false
                 if let id = homePhotoAttemptID { PhotoCaptureWatermarkStore.shared.cancel(id: id) }
                 if response.currentStatus == .videoRecording {
                     isTakingPhoto = false
@@ -4069,7 +4076,10 @@ final class AstraA1BleManager: NSObject, ObservableObject {
                 self.logPhotoCapture("unconfirmed", detail: "elapsed=8s completion=false noAutomaticResend=true")
                 self.homePhotoConfirmationTimedOut = self.homePhotoAttemptID != nil
                 self.isTakingPhoto = false
-                self.mediaActionAlertMessage = L10n.t("未确认拍照完成，请重试", "Photo completion not confirmed. Please try again.")
+                if !self.homePhotoLowBatteryNoticeShown {
+                    self.mediaActionAlertMessage = L10n.t("未确认拍照完成，请重试", "Photo completion not confirmed. Please try again.")
+                }
+                self.homePhotoLowBatteryNoticeShown = false
             } else if !isPhoto, self.isVideoStopping || self.deviceRuntimeStatus == .videoRecording {
                 if !didQueryVideoStatus {
                     // Give the status reply time to arrive before unlocking Stop.
@@ -4308,6 +4318,7 @@ final class AstraA1BleManager: NSObject, ObservableObject {
         homePhotoAttemptID = nil
         homePhotoObservedTaking = false
         homePhotoConfirmationTimedOut = false
+        homePhotoLowBatteryNoticeShown = false
         homePhotoBaselineCount = 0
         cancelMediaCompletionFallback()
         photoCompletedResetTask?.cancel()

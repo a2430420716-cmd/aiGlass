@@ -230,7 +230,7 @@ struct AlbumView: View {
 
     private func openGlassesSettings() {
         guard pairingCoordinator.astraA1BleManager.isDeviceAvailable else {
-            settingsAlertMessage = L10n.t("当前没有可用设备，请先连接已绑定的眼镜", "No available device. Connect your bound glasses first")
+            settingsAlertMessage = L10n.connectDeviceFirst
             return
         }
         navigateToGlassesSettings = true

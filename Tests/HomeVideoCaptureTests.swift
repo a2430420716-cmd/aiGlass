@@ -113,7 +113,7 @@ enum HomeVideoCaptureTests {
 
         let conflicts: [(Status, String)] = [
             (.photoTaking, "正在拍照"), (.videoRecording, "正在录像"),
-            (.voiceRecording, "正在录音"), (.fileImporting, "正在导入文件"),
+            (.voiceRecording, "录音中"), (.fileImporting, "正在导入文件"),
             (.aiVisionOperating, "正在识图"), (.firmwareUpgrading, "正在升级"),
             (.networkOperating, "正在进行网络操作"), (.shuttingDown, "尚未就绪")
         ]

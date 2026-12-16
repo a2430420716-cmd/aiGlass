@@ -14,20 +14,67 @@ struct ProblemItem: Decodable, Identifiable, Equatable {
     }
 }
 
-struct ProblemClassItem: Decodable, Identifiable, Equatable {
+struct ProblemClassItem: Identifiable, Equatable {
     let id: Int
-    let className: String
-    let enClassName: String
+    let className: String?
+    let enClassName: String?
 
-    enum CodingKeys: String, CodingKey {
-        case id
+    // These IDs match the Android feedback API defaults.
+    static let defaults: [Self] = [
+        .init(id: 1, className: "设备硬件", enClassName: "Hardware"),
+        .init(id: 2, className: "连接", enClassName: "Connectivity"),
+        .init(id: 3, className: "音频", enClassName: "Audio"),
+        .init(id: 4, className: "AI语音", enClassName: "AI voice"),
+        .init(id: 5, className: "多媒体和分享", enClassName: "Media & sharing"),
+        .init(id: 6, className: "其他", enClassName: "Other")
+    ]
+
+    var localizedName: String {
+        let fallback = Self.defaults.first { $0.id == id }
+        if L10n.usesEnglish {
+            return enClassName ?? fallback?.enClassName ?? className ?? ""
+        }
+        return className ?? fallback?.className ?? enClassName ?? ""
+    }
+}
+
+extension ProblemClassItem: Decodable {
+    private enum CodingKeys: String, CodingKey {
+        case id, name, title, content
+        case classID = "class_id"
+        case problemClassID = "problem_class_id"
         case className = "class_name"
         case enClassName = "en_class_name"
+        case problemClass = "problem_class"
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = [CodingKeys.id, .classID, .problemClassID].lazy.compactMap { key -> Int? in
+            if let value = try? container.decode(Int.self, forKey: key), value > 0 { return value }
+            if let text = try? container.decode(String.self, forKey: key),
+               let value = Int(text), value > 0 { return value }
+            return nil
+        }.first ?? 0
+
+        func firstName(_ keys: [CodingKeys]) -> String? {
+            keys.lazy.compactMap { key in
+                (try? container.decode(String.self, forKey: key))?
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+            }.first { !$0.isEmpty }
+        }
+
+        className = firstName([.className, .name, .title, .problemClass, .content])
+        enClassName = firstName([.enClassName])
     }
 }
 
 private struct ProblemListPage: Decodable {
     let data: [ProblemItem]
+}
+
+private struct ProblemClassPage: Decodable {
+    let data: [ProblemClassItem]
 }
 
 enum ProblemService {
@@ -86,11 +133,12 @@ enum ProblemService {
             )
         }
 
-        guard let response = try? decoder.decode(APIResponse<[ProblemClassItem]>.self, from: data),
-              let items = response.result else {
-            throw APIError.decoding
-        }
-        return items
+        let list = (try? decoder.decode(APIResponse<[ProblemClassItem]>.self, from: data))?.result
+        let page = list == nil ? (try? decoder.decode(APIResponse<ProblemClassPage>.self, from: data))?.result : nil
+        guard let items = list ?? page?.data else { throw APIError.decoding }
+
+        var seenIDs = Set<Int>()
+        return items.filter { $0.id > 0 && !$0.localizedName.isEmpty && seenIDs.insert($0.id).inserted }
     }
 
     static func submitProblem(

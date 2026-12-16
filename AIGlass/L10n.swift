@@ -75,6 +75,7 @@ final class AppLanguageManager: ObservableObject {
 /// 刻意声明为 `nonisolated`：网络层、解码回调、后台 Task 里的用户可见提示同样需要翻译，
 /// 直接读 UserDefaults 而不依赖 `AppLanguageManager`（后者是 MainActor 隔离的）。
 enum L10n {
+    nonisolated static var connectDeviceFirst: String { t("请先连接设备", "Please connect your device first") }
     nonisolated static var liveTranslationTitle: String { t("同声传译", "Live translation") }
     nonisolated static var conversationHistoryTitle: String { t("对话翻译记录", "Conversation history") }
     nonisolated static var liveTranslationHistoryTitle: String { t("同声传译记录", "Live translation history") }
