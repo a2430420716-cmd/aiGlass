@@ -206,7 +206,7 @@ struct AccountManagementView: View {
             let openid = authSession.userInfo?.openid
                 .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             if openid.isEmpty {
-                alertMessage = L10n.t("当前账号未关联微信", "No WeChat account linked")
+                alertMessage = L10n.t("未关联账号", "No account linked")
             } else {
                 showsThirdPartyBinding = true
             }

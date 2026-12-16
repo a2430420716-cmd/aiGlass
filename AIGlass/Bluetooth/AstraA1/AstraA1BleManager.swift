@@ -875,14 +875,14 @@ final class AstraA1BleManager: NSObject, ObservableObject {
         return nil
     }
 
-    /// 导入文件、AI 录音、智能识图的低电量门禁；拍照和录像命令交由设备判断并播放提示音。
+    /// 导入、AI 录音和录像使用 15% 低电量门禁；拍照命令继续交由设备判断。
     var isBatteryTooLowForMedia: Bool {
         guard let percent = deviceBatteryPercent else { return false }
         return percent <= 15
     }
 
     var lowBatteryMediaMessage: String {
-        L10n.t("眼镜电量过低，请充电后再试", "Glasses battery is too low. Charge and try again.")
+        L10n.t("设备剩余电量不足(≤15%)，请充电后再试", "Device battery is too low (≤15%). Charge it and try again")
     }
 
     /// 首页进入：系统蓝牙已连接才接管 GATT；否则只监听系统连接事件。
@@ -3572,7 +3572,7 @@ final class AstraA1BleManager: NSObject, ObservableObject {
         return sendCommand(AstraA1BleProtocol.buildStartVideoCommand())
     }
 
-    /// 手动停止录像；命令回包不代表结束，以设备空闲状态确认完成。
+    /// 停止录像；命令回包不代表结束，以设备空闲状态确认完成。
     @discardableResult
     func stopVideo() -> Bool {
         guard isReady else { return false }
@@ -3592,7 +3592,24 @@ final class AstraA1BleManager: NSObject, ObservableObject {
         DebugLogStore.logBLEEvent("Photo capture \(event)", detail: "attempt=\(homePhotoAttemptID?.uuidString ?? "none") target=\(deviceBluetoothIdentifier ?? "none") generation=\(deviceGeneration) runtime=\(deviceRuntimeStatus.name) pending=\(isTakingPhoto) observedTaking=\(homePhotoObservedTaking) baselineCount=\(homePhotoBaselineCount) currentCount=\(pendingImportFileCount) \(detail)")
     }
 
+    private var photoUnavailableWhileRecordingMessage: String {
+        L10n.t("设备录像中，拍照功能暂不可用，请稍后再试",
+               "Taking photos is unavailable while recording video. Please try again later")
+    }
+
+    var isVideoCaptureInProgress: Bool {
+        isVideoStarting || isVideoRecording || isVideoStopping || deviceRuntimeStatus == .videoRecording
+    }
+
     func takePhotoFromHome() {
+        if isDeviceAvailable && (isAIRecording || aiRecordingRequestedState == true) {
+            mediaActionToastMessage = L10n.t("设备录音中，拍照功能暂不可用，请稍后再试", "Taking photos is unavailable during audio recording. Please try again later.")
+            return
+        }
+        if isDeviceAvailable, isVideoCaptureInProgress {
+            mediaActionToastMessage = photoUnavailableWhileRecordingMessage
+            return
+        }
         guard ensureMediaActionAllowed(busy: isTakingPhoto || photoCompleted) else { return }
         homePhotoAttemptID = UUID()
         homePhotoObservedTaking = false
@@ -3631,10 +3648,54 @@ final class AstraA1BleManager: NSObject, ObservableObject {
         }
     }
 
-    private lazy var systemCallObserver = CXCallObserver()
+    private lazy var systemCallObserver: CXCallObserver = {
+        let observer = CXCallObserver()
+        observer.setDelegate(self, queue: .main)
+        return observer
+    }()
+    private var incomingCallVideoStopRetry: DispatchWorkItem?
 
     private var hasActiveSystemCall: Bool {
-        systemCallObserver.calls.contains { $0.hasConnected && !$0.hasEnded }
+        systemCallObserver.calls.contains { !$0.hasEnded && (!$0.isOutgoing || $0.hasConnected) }
+    }
+
+    private func stopHomeVideoForIncomingCall() {
+        guard homeVideoCapture.requestStopForIncomingCall() else { return }
+        logVideoCapture("incoming-call", detail: "awaiting_start_confirmation=\(isVideoStarting)")
+        if isVideoStarting {
+            forceQueryDeviceStatus(reason: "incoming-call-awaiting-video-start")
+        }
+        sendIncomingCallVideoStop()
+    }
+
+    private func sendIncomingCallVideoStop() {
+        guard isReady, homeVideoCapture.beginIncomingCallStopAttempt() else { return }
+        if !sendHomeVideoStop(source: "incoming-call"), !scheduleIncomingCallVideoStopRetry() {
+            mediaActionAlertMessage = L10n.t("发送停止录像命令失败，请重试", "Failed to stop video. Try again.")
+        }
+    }
+
+    private func scheduleIncomingCallVideoStopRetry() -> Bool {
+        guard isReady, homeVideoCapture.canAttemptIncomingCallStop,
+              let target = connectedPeripheral?.identifier else { return false }
+        if incomingCallVideoStopRetry != nil { return true }
+        // Try STOP immediately on a call. If rejected early, wait out the
+        // firmware's minimum clip duration before sending the one retry.
+        let remaining = homeVideoCapture.stopDelayRemaining(at: ProcessInfo.processInfo.systemUptime)
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.incomingCallVideoStopRetry = nil
+            guard self.connectedPeripheral?.identifier == target else { return }
+            self.sendIncomingCallVideoStop()
+        }
+        incomingCallVideoStopRetry = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(0.5, remaining), execute: work)
+        return true
+    }
+
+    private func cancelIncomingCallVideoStopRetry() {
+        incomingCallVideoStopRetry?.cancel()
+        incomingCallVideoStopRetry = nil
     }
 
     private func startVideoRecordingFromHome() {
@@ -3643,6 +3704,10 @@ final class AstraA1BleManager: NSObject, ObservableObject {
             return
         }
         guard ensureMediaActionAllowed(busy: isVideoStarting || isVideoStopping || videoCompleted) else { return }
+        if isBatteryTooLowForMedia {
+            mediaActionAlertMessage = lowBatteryMediaMessage
+            return
+        }
         homePhotoNewFileQueryWorkItem?.cancel()
         homePhotoNewFileQueryWorkItem = nil
         if deviceGeneration == .gen1G5K61 {
@@ -3661,15 +3726,11 @@ final class AstraA1BleManager: NSObject, ObservableObject {
         isVideoStarting = true
         isVideoRecording = false
         isVideoStopping = false
-        // Recording duration is configured on the glasses. Only the device's
-        // recording -> standby reports complete this capture; no timed STOP.
+        // The glasses own the recording duration and confirm completion with
+        // a recording -> standby transition.
         homeVideoCapture.startSent(at: ProcessInfo.processInfo.systemUptime)
         scheduleHomeVideoStartConfirmation()
-        logVideoCapture("start-sent", detail: "durationOwner=device automaticStopCommand=false minimumManualStopDuration=3s")
-        if isBatteryTooLowForMedia {
-            // Notify in the app without withholding the device's command.
-            mediaActionAlertMessage = lowBatteryMediaMessage
-        }
+        logVideoCapture("start-sent", detail: "durationOwner=device minimumManualStopDuration=3s")
     }
 
     private func stopVideoRecordingFromHome() {
@@ -3681,20 +3742,23 @@ final class AstraA1BleManager: NSObject, ObservableObject {
         let remaining = homeVideoCapture.stopDelayRemaining(at: ProcessInfo.processInfo.systemUptime)
         guard remaining == 0 else {
             let seconds = Int(ceil(remaining))
-            mediaActionToastMessage = L10n.t("录像至少需要 3 秒，请再等 \(seconds) 秒后点击结束录像", "Record for at least 3 seconds. Wait \(seconds) more second(s), then tap Stop Video.")
+            mediaActionToastMessage = L10n.t("录像至少需要 3 秒，请再等 \(seconds) 秒后点击停止", "Record for at least 3 seconds. Wait \(seconds) more second(s), then tap Stop.")
             logVideoCapture("stop-blocked", detail: "reason=minimum_duration remaining=\(String(format: "%.3f", remaining))s")
             return
         }
-        isVideoStopping = true
-        guard stopVideo() else {
-            isVideoStopping = false
+        if !sendHomeVideoStop(source: "manual") {
             mediaActionAlertMessage = L10n.t("发送停止录像命令失败，请重试", "Failed to stop video. Try again.")
-            return
         }
+    }
+
+    private func sendHomeVideoStop(source: String) -> Bool {
+        guard stopVideo() else { return false }
         homeVideoCapture.stopSent()
+        isVideoStopping = true
         // Missing acknowledgements trigger a status query, never a fabricated success.
         scheduleMediaCompletionFallback(isPhoto: false)
-        logVideoCapture("stop-sent", detail: "awaiting=device_standby")
+        logVideoCapture("stop-sent", detail: "source=\(source) awaiting=device_standby")
+        return true
     }
 
     private func ensureMediaActionAllowed(
@@ -3747,6 +3811,10 @@ final class AstraA1BleManager: NSObject, ObservableObject {
         handleDeviceRuntimeStatusTransition(from: previous, to: status,
                                             allowsPhotoCompletion: receivedFromDevice && allowsPhotoCompletion,
                                             allowsVideoCompletion: receivedFromDevice && allowsVideoCompletion)
+        if receivedFromDevice, status == .videoRecording, allowsVideoCompletion,
+           homeVideoCapture.incomingCallStopAttempts == 0 {
+            sendIncomingCallVideoStop()
+        }
         if receivedFromDevice, deviceGeneration == .gen1G5K61, status == .standby,
            deferredBatteryQuery || deferredPendingImportQuery {
             scheduleDeferredRoutineRetry(after: 0.6)
@@ -3778,8 +3846,13 @@ final class AstraA1BleManager: NSObject, ObservableObject {
         isVideoRecording = current == .videoRecording
             || (current == .unknown && homeVideoCapture.hasConfirmedRecording)
         isVideoStopping = homeVideoCapture.isStopPending
+        if homeVideoCapture.incomingCallStopAttempts == nil {
+            cancelIncomingCallVideoStopRetry()
+        }
         if wasVideoStarting, current == .videoRecording {
-            mediaActionToastMessage = L10n.t("眼镜开始录像，请从相册中导入", "Recording has started. \nPlease import the video from your gallery.")
+            if homeVideoCapture.incomingCallStopAttempts == nil {
+                mediaActionToastMessage = L10n.t("眼镜开始录像，请从相册中导入", "Recording has started. \nPlease import the video from your gallery.")
+            }
         } else if wasVideoStarting, !isVideoStarting, !isVideoRecording {
             mediaActionToastMessage = current.videoStartConflictMessage(isCallActive: hasActiveSystemCall)
         }
@@ -3858,8 +3931,14 @@ final class AstraA1BleManager: NSObject, ObservableObject {
 
         switch response.action {
         case .takePhoto:
-            if response.result != .accepted, let id = homePhotoAttemptID {
-                PhotoCaptureWatermarkStore.shared.cancel(id: id)
+            if response.result != .accepted {
+                if let id = homePhotoAttemptID { PhotoCaptureWatermarkStore.shared.cancel(id: id) }
+                if response.currentStatus == .videoRecording {
+                    isTakingPhoto = false
+                    if !isVideoStopping { cancelMediaCompletionFallback() }
+                    mediaActionToastMessage = photoUnavailableWhileRecordingMessage
+                    return
+                }
             }
             switch response.result {
             case .accepted:
@@ -3889,7 +3968,7 @@ final class AstraA1BleManager: NSObject, ObservableObject {
             switch response.result {
             case .accepted:
                 print("\(logTag) startvideo ACCEPTED status=\(response.currentStatus.name)")
-                cancelMediaCompletionFallback()
+                if !isVideoStopping { cancelMediaCompletionFallback() }
             case .busy, .invalidState:
                 mediaActionAlertMessage = L10n.t("设备当前状态不允许开始录像，请稍后再试", "Recording is unavailable in the current device state. Please try again later.")
             case .failed:
@@ -3897,6 +3976,7 @@ final class AstraA1BleManager: NSObject, ObservableObject {
             }
 
         case .stopVideo:
+            if stopRejected, scheduleIncomingCallVideoStopRetry() { return }
             switch response.result {
             case .accepted:
                 print("\(logTag) stopvideo ACCEPTED status=\(response.currentStatus.name)")
@@ -3973,7 +4053,7 @@ final class AstraA1BleManager: NSObject, ObservableObject {
     private var mediaCompletionFallbackWorkItem: DispatchWorkItem?
 
     /// Query missing completion evidence once; a timeout unlocks retry without
-    /// claiming success or automatically repeating a capture command.
+    /// claiming success; an incoming-call stop may retry once.
     private func scheduleMediaCompletionFallback(isPhoto: Bool, didQueryVideoStatus: Bool = false, didQueryPhotoStatus: Bool = false) {
         cancelMediaCompletionFallback()
         let work = DispatchWorkItem { [weak self] in
@@ -4003,6 +4083,7 @@ final class AstraA1BleManager: NSObject, ObservableObject {
                 self.isVideoStopping = false
                 self.logVideoCapture("stop-unconfirmed", detail: "elapsed=8s action=query_status completion=false")
                 self.forceQueryDeviceStatus(reason: "video-stop-fallback")
+                if self.scheduleIncomingCallVideoStopRetry() { return }
                 self.mediaActionToastMessage = L10n.t("尚未确认录像已停止，正在查询设备状态，请稍后重试", "Recording stop is not confirmed. Checking device status; please try again shortly.")
             }
         }
@@ -4222,6 +4303,7 @@ final class AstraA1BleManager: NSObject, ObservableObject {
 
     private func resetHomeMediaCaptureState() {
         homeVideoCapture.reset()
+        cancelIncomingCallVideoStopRetry()
         cancelHomeVideoStartConfirmation()
         homePhotoAttemptID = nil
         homePhotoObservedTaking = false
@@ -5808,6 +5890,10 @@ final class AstraA1BleManager: NSObject, ObservableObject {
             }
             if frame.isBusy {
                 if guideRelated { DebugLogStore.logBLEEvent("Gen1 guide frame ignored", detail: "reason=device_busy command=\(String(format: "0x%02X", frame.command))", capturedAt: capturedAt) }
+                if frame.command == Gen1Commands.takePhoto, deviceRuntimeStatus == .videoRecording {
+                    emitGen1Canonical("actionrsp0", Data([1, 1, deviceRuntimeStatus.rawValue]))
+                    continue
+                }
                 mediaActionToastMessage = L10n.t("眼镜正忙，请稍后重试", "Glasses are busy. Try again later.")
                 if frame.command == Gen1Commands.aiImage {
                     aiVisionNotifyHandler?("gen1busy0", payload)
@@ -8267,6 +8353,17 @@ final class AstraA1BleManager: NSObject, ObservableObject {
         isProbingService = false
         isServiceDiscovered = true
         beginNotificationSetup(on: peripheral)
+    }
+}
+
+// MARK: - CXCallObserverDelegate
+
+extension AstraA1BleManager: CXCallObserverDelegate {
+    nonisolated func callObserver(_ callObserver: CXCallObserver, callChanged call: CXCall) {
+        guard !call.isOutgoing, !call.hasEnded else { return }
+        MainActor.assumeIsolated {
+            stopHomeVideoForIncomingCall()
+        }
     }
 }
 

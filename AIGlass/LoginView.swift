@@ -180,6 +180,7 @@ struct LoginView: View {
                 .foregroundStyle(AppTheme.primaryText)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.top, 8)
+                .disabled(isWeChatLoggingIn || isAppleLoggingIn)
             }
         }
         .dismissKeyboardOnVerticalDrag(perform: dismissKeyboard)
@@ -500,15 +501,13 @@ struct LoginView: View {
     }
 
     private var thirdPartySection: some View {
-        // 第三方登录入口跟随 App 语言，与服务器及账号输入类型无关。
+        // 第三方登录入口跟随当前服务器区域。
         VStack(spacing: 20) {
             Text(L10n.t("使用第三方账号登录", "Log in with Linked accounts"))
                 .font(AppTheme.notoSansSC(size: 13, weight: .regular))
                 .foregroundStyle(AppTheme.secondaryText)
 
-            if L10n.usesEnglish {
-                appleLoginButton
-            } else {
+            if BackendRouting.isChina {
                 Button {
                     wechatLogin()
                 } label: {
@@ -525,6 +524,8 @@ struct LoginView: View {
                     }
                 }
                 .disabled(isWeChatLoggingIn)
+            } else {
+                appleLoginButton
             }
         }
     }

@@ -804,8 +804,8 @@ struct NewbieGuideView: View {
             "下一首", "上一首", "暂停播放", "唤起AI语音助手"
         ]
         let en = [
-            "Take Photo", "Start Recording", "End Recording", "Play Music", "Adjust Volume",
-            "Next Track", "Previous Track", "Pause Playback", "Wake AI Voice Assistant"
+            "Take photos", "Start recording", "Stop Recording", "Play music", "Adjust volume",
+            "Next song", "Previous song", "Pause", "Wake up AI assistant"
         ]
         guard zh.indices.contains(controller.stepIndex) else { return "" }
         return isLangZh ? zh[controller.stepIndex] : en[controller.stepIndex]
@@ -817,8 +817,15 @@ struct NewbieGuideView: View {
             "双击触控板", "三击触控板", "单击触控板", "长按触控板"
         ]
         let en = [
-            "Press Capture Button", "Press and Hold Capture Button", "Recording Mode\nPress Capture Button", "Tap Touchpad", "Swipe Touchpad Forward or Back",
-            "Double-Tap Touchpad", "Triple-Tap Touchpad", "Tap Touchpad", "Press and Hold Touchpad"
+            "Short-press the capture button",
+            "Long-press the capture button",
+            "Short-press the capture button while recording",
+            "Single-tap the touchpad",
+            "Swipe forward or backward on the touchpad",
+            "Double-tap the touchpad",
+            "Triple-tap the touchpad",
+            "Single-tap the touchpad",
+            "Long-press the touchpad"
         ]
         guard zh.indices.contains(controller.stepIndex) else { return "" }
         return isLangZh ? zh[controller.stepIndex] : en[controller.stepIndex]

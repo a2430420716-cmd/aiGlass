@@ -1,7 +1,7 @@
 import Foundation
 
 /// Tracks one recording across start requests, device reports and rejected stop requests.
-/// The glasses own the recording duration; no local deadline sends STOP.
+/// The glasses own the recording duration; an incoming call can interrupt an app-started capture.
 /// A write or a timeout is never proof that the device finished recording.
 struct HomeVideoCaptureState {
     static let minimumDuration: TimeInterval = 3
@@ -9,6 +9,8 @@ struct HomeVideoCaptureState {
     private(set) var startedAt: TimeInterval?
     private(set) var hasConfirmedRecording = false
     private(set) var isStopPending = false
+    private(set) var incomingCallStopAttempts: Int?
+    private var startedFromHome = false
 
     var isStartPending: Bool { startedAt != nil && !hasConfirmedRecording && !isStopPending }
 
@@ -16,6 +18,8 @@ struct HomeVideoCaptureState {
         startedAt = uptime
         hasConfirmedRecording = false
         isStopPending = false
+        incomingCallStopAttempts = nil
+        startedFromHome = true
     }
 
     func stopDelayRemaining(at uptime: TimeInterval) -> TimeInterval {
@@ -25,6 +29,24 @@ struct HomeVideoCaptureState {
 
     mutating func stopSent() { isStopPending = true }
     mutating func stopRejectedOrUnconfirmed() { isStopPending = false }
+
+    mutating func requestStopForIncomingCall() -> Bool {
+        guard startedFromHome, incomingCallStopAttempts == nil else { return false }
+        incomingCallStopAttempts = 0
+        return true
+    }
+
+    // Retain the request until recording is confirmed and permit one retry.
+    var canAttemptIncomingCallStop: Bool {
+        guard let attempts = incomingCallStopAttempts else { return false }
+        return hasConfirmedRecording && !isStopPending && attempts < 2
+    }
+
+    mutating func beginIncomingCallStopAttempt() -> Bool {
+        guard canAttemptIncomingCallStop, let attempts = incomingCallStopAttempts else { return false }
+        incomingCallStopAttempts = attempts + 1
+        return true
+    }
 
     /// A missing start acknowledgement releases the local request without claiming
     /// recording started or sending STOP to a device that may have rejected START.
@@ -66,5 +88,7 @@ struct HomeVideoCaptureState {
         startedAt = nil
         hasConfirmedRecording = false
         isStopPending = false
+        incomingCallStopAttempts = nil
+        startedFromHome = false
     }
 }

@@ -71,17 +71,17 @@ struct AboutView: View {
             selectedLanguage = AppSettings.language
             selectedDataStorage = AppSettings.dataStorageRegion
         }
-        .overlay(alignment: .bottom) {
+        .overlay {
             if showsLatestVersionToast {
-                Text(L10n.t("当前已是最新版本", "You are already on the latest version"))
+                Text(L10n.t("当前已是最新版本", "Already up to date"))
                     .font(AppTheme.notoSansSC(size: 14, weight: .medium))
                     .foregroundStyle(.white)
                     .padding(.horizontal, 20)
                     .padding(.vertical, 12)
                     .background(Color.black.opacity(0.78))
                     .clipShape(Capsule())
-                    .padding(.bottom, 72)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+                    .transition(.opacity)
             }
         }
     }
@@ -183,7 +183,7 @@ struct AboutView: View {
                 } label: {
                     Text(L10n.t("用户协议", "Terms of Service"))
                         .font(AppTheme.notoSansSC(size: 12, weight: .regular))
-                        .foregroundStyle(AppTheme.primaryText)
+                        .foregroundStyle(Color(red: 31.0 / 255, green: 113.0 / 255, blue: 1))
                 }
                 .buttonStyle(.plain)
 
@@ -196,7 +196,7 @@ struct AboutView: View {
                 } label: {
                     Text(L10n.t("隐私政策", "Privacy Policy"))
                         .font(AppTheme.notoSansSC(size: 12, weight: .regular))
-                        .foregroundStyle(AppTheme.primaryText)
+                        .foregroundStyle(Color(red: 31.0 / 255, green: 113.0 / 255, blue: 1))
                 }
                 .buttonStyle(.plain)
             }

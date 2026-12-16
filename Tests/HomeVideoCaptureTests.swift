@@ -22,6 +22,7 @@ enum HomeVideoCaptureTests {
 
     static func main() {
         testUnconfirmedStartDuringCall()
+        testIncomingCallStopsAppRecording()
         testVideoStartConflictMessages()
         // Actual October 9 firmware reply: STOP_VIDEO / undocumented result 6 / recording.
         let rejected = response([3, 6, 2])!
@@ -127,6 +128,48 @@ enum HomeVideoCaptureTests {
               "Use the specified English call message")
         check(Status.fileImporting.videoStartConflictMessage() == "The device is importing files. Recording is temporarily unavailable. Please try again later.",
               "Use an English activity in the recording message")
+    }
+
+    static func testIncomingCallStopsAppRecording() {
+        var state = HomeVideoCaptureState()
+        check(!state.requestStopForIncomingCall(), "Incoming call with no capture sends nothing")
+        _ = state.receive(.videoRecording, at: 100)
+        check(!state.requestStopForIncomingCall(), "A glasses-initiated recording is outside the app capture")
+        state.reset()
+
+        state.startSent(at: 105)
+        check(state.requestStopForIncomingCall(), "Ringing during START latches the stop request")
+        check(!state.beginIncomingCallStopAttempt(), "Wait for recording evidence before sending STOP")
+        _ = state.receive(.standby, at: 105.1)
+        check(state.incomingCallStopAttempts == 0 && state.isStartPending, "An early idle report keeps the stop request")
+        _ = state.receive(.videoRecording, at: 106)
+        check(state.stopDelayRemaining(at: 106) > 0 && state.beginIncomingCallStopAttempt(),
+              "A call can stop a confirmed capture before the manual three-second minimum")
+        state.stopSent()
+        check(!state.requestStopForIncomingCall() && !state.beginIncomingCallStopAttempt(),
+              "Repeated CallKit updates cannot duplicate an in-flight stop")
+
+        state.stopRejectedOrUnconfirmed()
+        check(state.beginIncomingCallStopAttempt(), "A failed call-triggered stop can retry once")
+        state.stopSent()
+        state.stopRejectedOrUnconfirmed()
+        check(!state.beginIncomingCallStopAttempt(), "Repeated failures cannot keep sending STOP")
+        check(state.receive(.standby, at: 110), "Only the glasses' standby confirms recording completion")
+        check(state.incomingCallStopAttempts == nil && !state.canAttemptIncomingCallStop,
+              "Completion clears the call's stop request")
+
+        state.startSent(at: 115)
+        _ = state.receive(.videoRecording, at: 116)
+        check(state.requestStopForIncomingCall() && state.beginIncomingCallStopAttempt(),
+              "Ringing during confirmed recording can immediately send STOP")
+        state.reset()
+        state.startSent(at: 120)
+        _ = state.receive(.videoRecording, at: 121)
+        check(!state.canAttemptIncomingCallStop, "A new connection cannot inherit a prior call's stop")
+
+        state.startSent(at: 125)
+        check(state.requestStopForIncomingCall() && state.expireUnconfirmedStart(), "Rejected START can still time out")
+        check(state.incomingCallStopAttempts == nil, "An expired START clears its call-triggered stop")
     }
 
     static func testUnconfirmedStartDuringCall() {

@@ -328,7 +328,7 @@ struct ChangePasswordView: View {
             changePassword()
         } label: {
             ZStack {
-                Text(L10n.t("修改密码", "Change password"))
+                Text(L10n.t("修改密码", "Save"))
                     .font(AppTheme.notoSansSC(size: 18, weight: .medium))
                     .foregroundStyle(.white)
                     .opacity(isSubmitting ? 0 : 1)

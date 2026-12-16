@@ -94,18 +94,18 @@ enum ProblemService {
     }
 
     static func submitProblem(
-        classID: Int,
+        classID: Int?,
         content: String,
         information: String,
         files: [String],
         token: String
     ) async throws {
-        let body: [String: Any] = [
-            "class_id": classID,
+        var body: [String: Any] = [
             "content": content,
             "information": information,
             "files": files
         ]
+        if let classID { body["class_id"] = classID }
 
         let data = try await APIClient.postRaw(
             path: "problem/sub_problem",

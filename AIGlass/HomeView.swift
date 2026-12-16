@@ -550,18 +550,8 @@ struct HomeView: View {
         }
     }
 
-    private var photoButtonTitle: String {
-        if ble.photoCompleted { return L10n.t("拍照完成", "Captured") }
-        return L10n.t("拍照", "Capture")
-    }
-
     private var videoButtonTitle: String {
-        if ble.videoCompleted { return L10n.t("录制完成", "Recorded") }
-        if ble.isVideoStopping { return L10n.t("停止中...", "Stopping...") }
-        if ble.isVideoStarting || ble.deviceRuntimeStatus == .videoRecording || ble.isVideoRecording {
-            return L10n.t("结束录像", "Stop Video")
-        }
-        return L10n.t("录像", "Record")
+        ble.isVideoCaptureInProgress ? L10n.t("停止", "Stop") : L10n.t("录像", "Record")
     }
 
     private func takePhoto() {
@@ -939,7 +929,7 @@ struct HomeView: View {
                         takePhoto()
                     } label: {
                         MediaActionCardView(
-                            title: photoButtonTitle,
+                            title: L10n.t("拍照", "Capture"),
                             iconName: "android_home_photo"
                         )
                     }
@@ -1422,15 +1412,18 @@ private struct DeviceCardView: View {
 
     private var cardContent: some View {
         VStack(spacing: 0) {
-            HStack(alignment: .top) {
-                VStack(alignment: .leading, spacing: 0) {
-                    if device.isFindDevice {
-                        Text(L10n.t("查找您的设备", "Find your device"))
-                            .font(.system(size: HomeTypography.description, weight: .semibold))
-                            .foregroundStyle(AppTheme.primaryText)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.8)
-                    } else {
+            if device.isFindDevice {
+                Text(L10n.t("查找您的设备", "Find your device"))
+                    .font(.system(size: HomeTypography.description, weight: .semibold))
+                    .foregroundStyle(AppTheme.primaryText)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                    .frame(maxWidth: .infinity, alignment: .center)
+                    .padding(.horizontal, 12)
+                    .padding(.top, 8)
+            } else {
+                HStack(alignment: .top) {
+                    VStack(alignment: .leading, spacing: 0) {
                         // Android item_glasses：品牌一行，设备名一行，电量/连接状态一行。
                         HStack(spacing: 3) {
                             Image("android_index_logo")
@@ -1485,7 +1478,7 @@ private struct DeviceCardView: View {
                                     .font(.system(size: 14))
                                     .foregroundStyle(Color(red: 184 / 255, green: 184 / 255, blue: 184 / 255))
                             }
-                        } else if !device.isFindDevice {
+                        } else {
                             Text(disconnectedStatusText)
                                 .font(.system(size: 14))
                                 .foregroundStyle(Color(red: 184 / 255, green: 184 / 255, blue: 184 / 255))
@@ -1493,11 +1486,9 @@ private struct DeviceCardView: View {
                                 .minimumScaleFactor(0.8)
                         }
                     }
-                }
 
-                Spacer()
+                    Spacer()
 
-                if !device.isFindDevice {
                     Button(action: onOpenSettings) {
                         Image("android_index_settings")
                             .resizable()
@@ -1506,9 +1497,9 @@ private struct DeviceCardView: View {
                     }
                     .buttonStyle(.plain)
                 }
+                .padding(.horizontal, 12)
+                .padding(.top, 8)
             }
-            .padding(.horizontal, 12)
-            .padding(.top, 8)
 
             Spacer(minLength: 0)
 

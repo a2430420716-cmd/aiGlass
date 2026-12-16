@@ -146,17 +146,17 @@ struct PairingPreparationView: View {
         }
         return [
             (
-                L10n.t("一、将眼镜开机", "1. Turn on the glasses"),
+                L10n.t("一、将眼镜开机", "1. Power on the glasses"),
                 "pairing_power_on_1",
                 L10n.t(
                     "拨动电源键开机，内侧指示灯会开始闪烁。开机完成时，指示灯熄灭且听到语音提示(若无反应，请先尝试为眼镜充电)。",
-                    "Toggle the power switch to turn on the device; the notification LED on the inside will begin to flash. When the device has booted up, the notification LED will turn off and you will hear a voice prompt (if there is no response, please try charging the glasses first)."
+                    "Toggle the power switch toward the lenses to power on the glasses. The notification LED flashes, then turns off and the startup chime sounds, indicating a successful power-on. If there is no response, charge the glasses first and try again."
                 )
             ),
             (
-                L10n.t("二、确认内侧指示灯闪烁", "2. Check that the notification LED is flashing"),
+                L10n.t("二、确认内侧指示灯闪烁", "2. Enter pairing mode"),
                 "pairing_inner_indicator",
-                L10n.t("指示灯闪烁说明进入配对状态。", "The flashing notification LED indicates that the device is in pairing mode.")
+                L10n.t("指示灯闪烁说明进入配对状态。", "The notification LED flashes to indicate that the device is in pairing mode.")
             )
         ]
     }

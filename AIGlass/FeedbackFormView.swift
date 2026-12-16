@@ -339,17 +339,13 @@ struct FeedbackFormView: View {
 
     private var categorySection: some View {
         VStack(alignment: .leading, spacing: 12) {
-            FormSectionTitle(title: L10n.t("问题分类", "Category"), required: true)
+            FormSectionTitle(title: L10n.t("问题分类", "Category"))
 
             if isLoadingProblemClasses, problemClasses.isEmpty {
                 ProgressView()
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.vertical, 8)
-            } else if problemClasses.isEmpty {
-                Text(L10n.t("暂无问题分类", "No categories yet"))
-                    .font(AppTheme.notoSansSC(size: 14, weight: .regular))
-                    .foregroundStyle(AppTheme.secondaryText)
-            } else {
+            } else if !problemClasses.isEmpty {
                 // 标签可多行换行；单个标签文字单行，框随文字变宽
                 categoryChips
             }
@@ -473,17 +469,11 @@ struct FeedbackFormView: View {
         !isSubmitting
             && !feedbackText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && !contactInfo.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && selectedCategoryID != nil
     }
 
     private func submitFeedback() {
         guard let token = authSession.token, !token.isEmpty else {
             alertMessage = L10n.t("登录凭证缺失，请重新登录", "Session expired. Please sign in again")
-            return
-        }
-
-        guard let classID = selectedCategoryID else {
-            alertMessage = L10n.t("请选择问题分类", "Please select a category")
             return
         }
 
@@ -533,7 +523,7 @@ struct FeedbackFormView: View {
 
             do {
                 try await ProblemService.submitProblem(
-                    classID: classID,
+                    classID: selectedCategoryID,
                     content: content,
                     information: information,
                     files: files,

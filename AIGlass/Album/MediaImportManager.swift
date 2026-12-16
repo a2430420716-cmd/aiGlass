@@ -201,6 +201,7 @@ enum MediaImportState: Equatable {
     case connectingWifi
     case fetchingList
     case downloading(current: Int, total: Int, fileName: String)
+    case processingVideo(current: Int, total: Int, percent: Int)
     case finishing
     case completed(imported: Int, failedPhotos: Int = 0, failedVideos: Int = 0)
     case failed(String)
@@ -331,13 +332,25 @@ final class MediaImportManager: ObservableObject {
             return 0.15
         case .downloading(let current, let total, _):
             guard total > 0 else { return 0.15 }
-            return 0.15 + 0.8 * (Double(current) / Double(total))
+            return 0.15 + 0.8 * (Double(max(0, current - 1)) / Double(total))
+        case .processingVideo(let current, let total, let percent):
+            guard total > 0 else { return 0.95 }
+            return 0.15 + 0.8 * ((Double(max(0, current - 1)) + Double(percent) / 100) / Double(total))
         case .finishing:
             return 0.98
         case .completed:
             return 1.0
         case .failed:
             return 0
+        }
+    }
+
+    var statusCountText: String? {
+        switch state {
+        case .downloading(let current, let total, _), .processingVideo(let current, let total, _):
+            return "\(current)/\(total)"
+        default:
+            return nil
         }
     }
 
@@ -349,15 +362,15 @@ final class MediaImportManager: ObservableObject {
         case .idle:
             return ""
         case .openingWifi:
-            return DeviceWifiManager.connectionGuidanceIfNeeded
-                ?? L10n.t("正在开启眼镜热点...", "Turning on glasses hotspot...")
+            return L10n.t("WiFi连接中...", "Connecting to Wi-Fi...")
         case .connectingWifi:
-            return DeviceWifiManager.connectionGuidanceIfNeeded
-                ?? L10n.t("正在连接眼镜 Wi-Fi...", "Connecting to glasses Wi-Fi...")
+            return L10n.t("WiFi连接中...", "Connecting to Wi-Fi...")
         case .fetchingList:
             return L10n.t("正在获取文件列表...", "Getting file list")
-        case .downloading(let current, let total, _):
-            return L10n.t("正在导入 \(current)/\(total)", "Importing \(current)/\(total)")
+        case .downloading:
+            return L10n.t("资源传输中，请保持在该页面", "Please stay on this screen while importing.")
+        case .processingVideo(_, _, let percent):
+            return L10n.t("视频处理中 \(percent)%", "Processing video \(percent)%")
         case .finishing:
             if isClosingGen1Hotspot {
                 return L10n.t("正在等待眼镜热点关闭，请勿重复导入...", "Waiting for glasses hotspot shutdown. Please wait before importing again...")
@@ -567,7 +580,15 @@ final class MediaImportManager: ObservableObject {
 
                 try Task.checkCancellation()
                 do {
-                    let item = try await library.importOriginal(data: data, fileName: name, serialNumber: hardwareSerialNumber)
+                    if Self.isVideoFileName(name) {
+                        state = .processingVideo(current: index + 1, total: fileNames.count, percent: 0)
+                    }
+                    let item = try await library.importOriginal(
+                        data: data, fileName: name, serialNumber: hardwareSerialNumber,
+                        progress: { [weak self] percent in
+                            self?.state = .processingVideo(current: index + 1, total: fileNames.count, percent: percent)
+                        }
+                    )
                     importedNames.append(name)
                     filesToDeleteOnDevice.append(name)
                     print("\(logTag) imported \(name) bytes=\(data.count)，稍后统一删设备文件")
@@ -714,9 +735,11 @@ final class MediaImportManager: ObservableObject {
         library: MediaLibrary,
         serialNumber: String?,
         autoSave: Bool,
+        progress: @escaping (Int) -> Void = { _ in },
         validateOwnership: () throws -> Void
     ) async throws -> StoredMediaItem {
         try validateOwnership()
+        if Self.isGen1VideoFileName(entry.fileName) { progress(0) }
         let processingStarted = ProcessInfo.processInfo.systemUptime
         var processingCompleted = false
         DebugLogStore.logWiFi("开始处理已下载原件", detail: "file=\(entry.fileName) appState=\(UIApplication.shared.applicationState.rawValue) glassesLANIPv4=\(DeviceWifiManager.gen1HasClientIPv4) processingOrder=perFile")
@@ -731,7 +754,8 @@ final class MediaImportManager: ObservableObject {
                 fileURL: inbox.fileURL(for: entry),
                 fileName: entry.fileName,
                 serialNumber: serialNumber,
-                watermark: watermark
+                watermark: watermark,
+                progress: progress
             )
         } catch {
             try validateOwnership()
@@ -824,6 +848,9 @@ final class MediaImportManager: ObservableObject {
                         library: library,
                         serialNumber: ble.deviceSN ?? ble.cachedHardwareSN(forSerialNumber: targetID.uuidString),
                         autoSave: autoSave,
+                        progress: { [weak self] percent in
+                            self?.state = .processingVideo(current: index + 1, total: entries.count, percent: percent)
+                        },
                         validateOwnership: checkOwnership
                     )
                     importedNames.append(entry.fileName)
@@ -981,6 +1008,9 @@ final class MediaImportManager: ObservableObject {
                         library: library,
                         serialNumber: deviceSN,
                         autoSave: autoSave,
+                        progress: { [weak self] percent in
+                            self?.state = .processingVideo(current: index + 1, total: recovered.count, percent: percent)
+                        },
                         validateOwnership: checkTarget
                     )
                     importedNames.append(entry.fileName)
@@ -1195,6 +1225,9 @@ final class MediaImportManager: ObservableObject {
                         library: library,
                         serialNumber: deviceSN,
                         autoSave: autoSave,
+                        progress: { [weak self] percent in
+                            self?.state = .processingVideo(current: index + 1, total: listedNames.count, percent: percent)
+                        },
                         validateOwnership: checkTarget
                     )
                     importedNames.append(name)

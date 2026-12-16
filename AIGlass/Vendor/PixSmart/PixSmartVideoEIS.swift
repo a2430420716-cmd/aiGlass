@@ -6,7 +6,7 @@ enum PixSmartVideoEIS {
     /// Enable Gen1 stabilization and its import-time license preflight.
     static let gen1StabilizationEnabled = true
     /// Explicit entry point prevents a Gen1 import from inheriting Gen2 parameters.
-    static func stabilizeGen1Video(from inputURL: URL, to outputURL: URL, serialNumber: String?) async -> Bool {
+    static func stabilizeGen1Video(from inputURL: URL, to outputURL: URL, serialNumber: String?, progress: @escaping (Int) -> Void = { _ in }) async -> Bool {
         guard let serialNumber, !serialNumber.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
         guard gen1StabilizationEnabled else {
             DebugLogStore.logWiFi("临时测试版跳过视频防抖", detail: "file=\(inputURL.lastPathComponent) stabilizationEnabled=false rotationEnabled=true audioPreserved=true testVariant=gen1-no-eis")
@@ -37,6 +37,9 @@ enum PixSmartVideoEIS {
                     progress: { current, total in
                         guard total > 0, current > 0 else { return }
                         let percent = min(99, current * 100 / total)
+                        if cancellation.shouldPublishProgress(percent) {
+                            Task { @MainActor in progress(percent) }
+                        }
                         if cancellation.shouldLogProgress(percent) {
                             DebugLogStore.logWiFi("视频防抖进度", detail: "processingID=\(diagnosticID) percent=\(percent) elapsedSeconds=\(ProcessInfo.processInfo.systemUptime - started) callbackOnMainThread=\(Thread.isMainThread)")
                         }
@@ -57,9 +60,10 @@ enum PixSmartVideoEIS {
         }
     }
 
-    static func stabilizeVideo(from inputURL: URL, to outputURL: URL, serialNumber: String?) async -> Bool {
+    static func stabilizeVideo(from inputURL: URL, to outputURL: URL, serialNumber: String?, progress: @escaping (Int) -> Void = { _ in }) async -> Bool {
         guard let serialNumber, !serialNumber.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
         try? FileManager.default.removeItem(at: outputURL)
+        let progressGate = VideoImportProgressGate()
 
         return await withCheckedContinuation { continuation in
             PixSmartVideoStabilizer.stabilizeVideo(
@@ -69,6 +73,9 @@ enum PixSmartVideoEIS {
                 progress: { current, total in
                     guard total > 0, current > 0 else { return }
                     let percent = min(99, current * 100 / total)
+                    if progressGate.shouldPublish(percent) {
+                        Task { @MainActor in progress(percent) }
+                    }
                     if percent % 10 == 0 {
                         print("[PixSmartVideoEIS] progress \(current)/\(total) \(percent)%")
                     }
@@ -87,6 +94,19 @@ enum PixSmartVideoEIS {
     }
 }
 
+nonisolated private final class VideoImportProgressGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var lastPercent = -1
+
+    func shouldPublish(_ percent: Int) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard percent > lastPercent else { return false }
+        lastPercent = percent
+        return true
+    }
+}
+
 /// Cancellation can race the Objective-C method returning its handle.
 /// Remember it until installation so neither ordering loses the stop request.
 nonisolated private final class Gen1VideoCancellation: @unchecked Sendable {
@@ -94,11 +114,20 @@ nonisolated private final class Gen1VideoCancellation: @unchecked Sendable {
     private var task: PixSmartVideoStabilizationTask?
     private var isCancelled = false
     private var lastLoggedProgress = -10
+    private var lastPublishedProgress = -1
 
     var wasCancelled: Bool {
         lock.lock()
         defer { lock.unlock() }
         return isCancelled
+    }
+
+    func shouldPublishProgress(_ percent: Int) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard percent > lastPublishedProgress else { return false }
+        lastPublishedProgress = percent
+        return true
     }
 
     func shouldLogProgress(_ percent: Int) -> Bool {

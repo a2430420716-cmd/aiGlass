@@ -97,7 +97,7 @@ final class MediaLibrary: ObservableObject {
     }
 
     @discardableResult
-    func importOriginal(data: Data, fileName: String, serialNumber: String?) async throws -> StoredMediaItem {
+    func importOriginal(data: Data, fileName: String, serialNumber: String?, progress: @escaping (Int) -> Void = { _ in }) async throws -> StoredMediaItem {
         ensureDirectories()
         let id = UUID()
         let isVideo = Self.isVideoFile(fileName)
@@ -112,6 +112,7 @@ final class MediaLibrary: ObservableObject {
 
         let originalURL = originalURL(for: item)
         if isVideo {
+            progress(0)
             let tempURL = originalsURL.appendingPathComponent("tmp_\(id.uuidString)_\(fileName)")
             let stabilizedURL = originalsURL.appendingPathComponent("tmp_\(id.uuidString)_eis.mp4")
             try data.write(to: tempURL, options: .atomic)
@@ -143,7 +144,8 @@ final class MediaLibrary: ObservableObject {
             let stabilized = await PixSmartVideoEIS.stabilizeVideo(
                 from: tempURL,
                 to: stabilizedURL,
-                serialNumber: serialNumber
+                serialNumber: serialNumber,
+                progress: progress
             )
             if stabilized {
                 await Self.logVideoDuration(url: stabilizedURL, fileName: fileName, stage: "stabilized")
@@ -215,7 +217,8 @@ final class MediaLibrary: ObservableObject {
         fileURL: URL,
         fileName: String,
         serialNumber: String?,
-        watermark: PhotoWatermarkConfiguration? = nil
+        watermark: PhotoWatermarkConfiguration? = nil,
+        progress: @escaping (Int) -> Void = { _ in }
     ) async throws -> StoredMediaItem {
         try Task.checkCancellation()
         let id = Gen1MediaStaging.sourceID(for: fileURL)
@@ -229,7 +232,7 @@ final class MediaLibrary: ObservableObject {
             }
         }
         let task = Task { @MainActor in
-            try await self.performGen1Import(fileURL: fileURL, fileName: fileName, serialNumber: serialNumber, watermark: watermark)
+            try await self.performGen1Import(fileURL: fileURL, fileName: fileName, serialNumber: serialNumber, watermark: watermark, progress: progress)
         }
         gen1ImportTasks[id] = (fileName, task)
         defer { gen1ImportTasks[id] = nil }
@@ -241,7 +244,7 @@ final class MediaLibrary: ObservableObject {
         }
     }
 
-    private func performGen1Import(fileURL: URL, fileName: String, serialNumber: String?, watermark: PhotoWatermarkConfiguration?) async throws -> StoredMediaItem {
+    private func performGen1Import(fileURL: URL, fileName: String, serialNumber: String?, watermark: PhotoWatermarkConfiguration?, progress: @escaping (Int) -> Void) async throws -> StoredMediaItem {
         try Task.checkCancellation()
         let archive = gen1Archive
         // Large source copies and hashes must not block the UI. Nothing below may
@@ -302,7 +305,8 @@ final class MediaLibrary: ObservableObject {
                     let success = await PixSmartVideoEIS.stabilizeGen1Video(
                         from: input,
                         to: output,
-                        serialNumber: serialNumber
+                        serialNumber: serialNumber,
+                        progress: progress
                     )
                     if success {
                         await Self.logVideoDuration(url: output, fileName: fileName, stage: "gen1_stabilized")
