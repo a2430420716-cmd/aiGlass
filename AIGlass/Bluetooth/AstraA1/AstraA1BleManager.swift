@@ -99,7 +99,9 @@ final class AstraA1BleManager: NSObject, ObservableObject {
     @Published private(set) var lastManualReconnectFailure: ManualReconnectFailure?
     /// 系统已连接目标眼镜，但 App GATT 连续软恢复失败；仅此状态允许点卡片执行硬重建。
     @Published private(set) var manualHardReconnectPeripheralID: UUID?
+    /// stor0：剩余可用容量。stor1：总容量。
     @Published private(set) var deviceStorage: String?
+    @Published private(set) var deviceStorageTotal: String?
     @Published private(set) var deviceVersion2800: String?
     @Published private(set) var deviceVersion6350: String?
     private(set) var gen2OtaVersionReports: [String: Gen2OtaVersionReport] = [:]
@@ -2475,6 +2477,7 @@ final class AstraA1BleManager: NSObject, ObservableObject {
 
     private func invalidateDeviceVersionsAndStorageCache() {
         deviceStorage = nil
+        deviceStorageTotal = nil
         deviceVersion2800 = nil
         deviceVersion6350 = nil
         settingsVideoResolutionProfile = nil
@@ -2665,7 +2668,12 @@ final class AstraA1BleManager: NSObject, ObservableObject {
 
     var deviceStorageDisplay: String {
         guard let deviceStorage else { return "—" }
-        return AstraA1BleProtocol.formatStorageDisplay(deviceStorage)
+        let fallbackTotalGB: Double = deviceGeneration == .gen1G5K61 ? 4 : 64
+        return AstraA1BleProtocol.formatStorageUsedDisplay(
+            freeValue: deviceStorage,
+            totalValue: deviceStorageTotal,
+            fallbackTotalGB: fallbackTotalGB
+        )
     }
 
     /// iOS 不向第三方 App 暴露 BLE MAC，仅连接时可用外设 UUID。
@@ -4765,6 +4773,7 @@ final class AstraA1BleManager: NSObject, ObservableObject {
         resetBatteryDisplayForFreshRead()
         deviceIsCharging = false
         deviceStorage = nil
+        deviceStorageTotal = nil
         deviceVersion2800 = nil
         deviceVersion6350 = nil
         cancelAboutDeviceInfoQuery()
@@ -5023,6 +5032,7 @@ final class AstraA1BleManager: NSObject, ObservableObject {
         resetBatteryDisplayForFreshRead()
         deviceIsCharging = false
         deviceStorage = nil
+        deviceStorageTotal = nil
         deviceVersion2800 = nil
         deviceVersion6350 = nil
         cancelAboutDeviceInfoQuery()
@@ -5945,7 +5955,8 @@ final class AstraA1BleManager: NSObject, ObservableObject {
             case Gen1Commands.firmwareVersion: applyGen1DeviceInfo(key: "ver63", payload: payload, version: true)
             case Gen1Commands.storage:
                 if let value = Gen1StorageParser.parse(payload) {
-                    applyGen1DeviceInfo(key: "stor0", payload: Data(value.utf8))
+                    applyGen1DeviceInfo(key: "stor0", payload: Data(value.free.utf8))
+                    applyGen1DeviceInfo(key: "stor1", payload: Data(value.total.utf8))
                 }
             case Gen1Commands.newFileCount:
                 needsFreshGen1FileList = true
@@ -8081,32 +8092,27 @@ final class AstraA1BleManager: NSObject, ObservableObject {
                 }
                 return
             }
-            guard let result = AstraA1BleProtocol.parseGetDevInfoResponse(data) else {
+            let results = AstraA1BleProtocol.parseGetDevInfoResponses(data)
+            guard !results.isEmpty else {
                 let declaredLen = data.count >= 12 ? Int(data[10]) | (Int(data[11]) << 8) : -1
                 DebugLogStore.logBLEEvent("getdevinfo parse failed", detail: "receivedBytes=\(data.count) declaredPayload=\(declaredLen)")
-                if isQueryingAboutDeviceInfo {
-                    finishAboutDeviceInfoQueryStep()
-                }
-                if isQueryingDeviceVersionsAndStorage {
-                    finishVersionsAndStorageQueryStep()
-                }
+                if isQueryingAboutDeviceInfo { finishAboutDeviceInfoQueryStep() }
+                if isQueryingDeviceVersionsAndStorage { finishVersionsAndStorageQueryStep() }
                 return
             }
-            print("\(logTag) getdevinfo key=\(result.key) value=\(result.value)")
-            applyGetDevInfoResult(result)
-            if isQueryingAboutDeviceInfo,
-               let pending = aboutDeviceInfoPendingTypes.first,
-               result.key == AstraA1BleProtocol.devInfoKey(for: pending) {
-                finishAboutDeviceInfoQueryStep()
-            } else if isQueryingAboutDeviceInfo {
-                print("\(logTag) queryAboutDeviceInfo ignored key=\(result.key) waiting=\(AstraA1BleProtocol.devInfoKey(for: aboutDeviceInfoPendingTypes.first ?? .name))")
-            }
-            if isQueryingDeviceVersionsAndStorage,
-               let pending = versionsStoragePendingTypes.first,
-               result.key == AstraA1BleProtocol.devInfoKey(for: pending) {
-                finishVersionsAndStorageQueryStep()
-            } else if isQueryingDeviceVersionsAndStorage {
-                print("\(logTag) refreshDeviceVersionsAndStorage ignored key=\(result.key) waiting=\(AstraA1BleProtocol.devInfoKey(for: versionsStoragePendingTypes.first ?? .storage))")
+            for result in results {
+                print("\(logTag) getdevinfo key=\(result.key) value=\(result.value)")
+                applyGetDevInfoResult(result)
+                if isQueryingAboutDeviceInfo,
+                   let pending = aboutDeviceInfoPendingTypes.first,
+                   result.key == AstraA1BleProtocol.devInfoKey(for: pending) {
+                    finishAboutDeviceInfoQueryStep()
+                }
+                if isQueryingDeviceVersionsAndStorage,
+                   let pending = versionsStoragePendingTypes.first,
+                   result.key == AstraA1BleProtocol.devInfoKey(for: pending) {
+                    finishVersionsAndStorageQueryStep()
+                }
             }
         }
     }
@@ -8135,6 +8141,8 @@ final class AstraA1BleManager: NSObject, ObservableObject {
             deviceSN = result.value
         case "stor0":
             deviceStorage = result.value
+        case "stor1":
+            deviceStorageTotal = result.value
         case "ver28":
             // Reconcile interrupted OTA only from a newly received reply. Never
             // clear recovery from cached versions, another device, or SDK success.

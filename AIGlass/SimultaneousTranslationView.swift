@@ -267,15 +267,22 @@ struct SimultaneousTranslationView: View {
                         controller.toggleRecording()
                     } label: {
                         ZStack {
-                            Image("android_translation_record_background")
-                                .resizable()
-                                .scaledToFit()
-                                .frame(width: 76, height: 76)
-                            Image(controller.hasActiveRecordingRequest ? "android_translation_record_stop" : "android_translation_record_mic")
-                                .resizable()
-                                .scaledToFit()
-                                .frame(width: 36, height: 36)
+                            if controller.isRecording && !controller.isFinishingTranslation {
+                                // Keep the 76-point button when the recording halo grows.
+                                TranslationRecordingAnimation(size: 114)
+                            } else {
+                                Image("android_translation_record_background")
+                                    .resizable()
+                                    .scaledToFit()
+                                    .frame(width: 76, height: 76)
+                                Image(controller.hasActiveRecordingRequest ? "android_translation_record_stop" : "android_translation_record_mic")
+                                    .resizable()
+                                    .scaledToFit()
+                                    .frame(width: 36, height: 36)
+                            }
                         }
+                        .frame(width: 76, height: 76)
+                        .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
                     .disabled(controller.isFinishingTranslation)

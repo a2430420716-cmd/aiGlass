@@ -189,7 +189,7 @@ private struct ProfileMenuRowContent: View {
     static func localizedTitle(_ title: String) -> String {
         switch title {
         case "账号管理": return L10n.t("账号管理", "Account management")
-        case "问题反馈": return L10n.t("问题反馈", "Feedback")
+        case "问题反馈": return L10n.t("问题反馈与常见问题", "Feedback & FAQs")
         case "关于": return L10n.t("关于", "About")
         default: return title
         }

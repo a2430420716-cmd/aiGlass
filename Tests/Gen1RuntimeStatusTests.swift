@@ -130,6 +130,20 @@ enum Gen1RuntimeStatusTests {
             check(AstraA1BleProtocol.formatStorageDisplay(input) == expected,
                   "Storage units, decimal values and total/used order must survive: \(input)")
         }
+        check(AstraA1BleProtocol.formatStorageUsedDisplay(
+            freeValue: "57262", totalValue: "65536", fallbackTotalGB: 64
+        ) == "8.1GB/64GB", "Gen2 stor0/stor1 must display used capacity")
+        check(AstraA1BleProtocol.formatStorageUsedDisplay(
+            freeValue: "57.2G", totalValue: "59.5G", fallbackTotalGB: 4
+        ) == "2.3GB/59.5GB", "Gen1 total/free strings must display used capacity")
+        let multi = AstraA1BleProtocol.buildPacket(
+            command: "getdevinfo",
+            payload: Data("stor0".utf8) + Data([5, 0]) + Data("57262".utf8)
+                + Data("stor1".utf8) + Data([5, 0]) + Data("65536".utf8)
+        )
+        let parsed = AstraA1BleProtocol.parseGetDevInfoResponses(multi)
+        check(parsed.map(\.key) == ["stor0", "stor1"] && parsed.map(\.value) == ["57262", "65536"],
+              "Gen2 getdevinfo must parse stor0 and stor1 from one payload")
         print("Gen1 runtime status tests passed: \(assertions) assertions")
     }
 }

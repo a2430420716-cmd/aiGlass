@@ -70,6 +70,7 @@ struct GlassesFirmwareUpgradeView: View {
             else { refreshState() }
         }
         .onChangeCompat(of: ble.deviceStorage) { _ in refreshState() }
+        .onChangeCompat(of: ble.deviceStorageTotal) { _ in refreshState() }
         .onChangeCompat(of: ble.deviceVersion2800) { _ in refreshState() }
         .onChangeCompat(of: ble.deviceVersion6350) { _ in refreshState() }
         .onChangeCompat(of: ble.isQueryingDeviceVersionsAndStorage) { isQuerying in

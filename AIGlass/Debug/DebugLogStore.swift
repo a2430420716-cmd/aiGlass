@@ -518,8 +518,9 @@ final class DebugLogStore: ObservableObject {
             return "传输确认"
 
         case "getdevinfo":
-            if let info = AstraA1BleProtocol.parseGetDevInfoResponse(data) {
-                return "设备信息 \(info.key)=\(info.value)"
+            let infos = AstraA1BleProtocol.parseGetDevInfoResponses(data)
+            if !infos.isEmpty {
+                return "设备信息 " + infos.map { "\($0.key)=\($0.value)" }.joined(separator: ",")
             }
             return data.count <= 12 ? "查询设备信息" : "设备信息回执"
 

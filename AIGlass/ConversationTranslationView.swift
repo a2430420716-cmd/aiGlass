@@ -258,12 +258,6 @@ struct ConversationTranslationView: View {
                 title: controller.glassesStopping ? L10n.t("正在结束…", "Finishing…")
                     : (controller.glassesActive ? L10n.t("停止录音", "Stop recording") : L10n.t("眼镜录音", "Glasses record")),
                 idleImage: "android_conversation_glasses_record",
-                activeImages: [
-                    "android_conversation_recording_1",
-                    "android_conversation_recording_2",
-                    "android_conversation_recording_3",
-                    "android_conversation_recording_4"
-                ],
                 isActive: controller.glassesActive && !controller.glassesStopping,
                 isDisabled: controller.phoneActive || controller.glassesStopping,
                 action: controller.toggleGlassesRecording
@@ -272,12 +266,7 @@ struct ConversationTranslationView: View {
             recordButton(
                 title: controller.phoneActive ? L10n.t("停止录音", "Stop recording") : L10n.t("手机录音", "Phone record"),
                 idleImage: "android_conversation_phone_record",
-                activeImages: [
-                    "android_conversation_recording_1",
-                    "android_conversation_recording_2",
-                    "android_conversation_recording_3",
-                    "android_conversation_recording_4"
-                ],
+                activeTintRotation: .degrees(40),
                 isActive: controller.phoneActive,
                 isDisabled: controller.glassesActive,
                 action: controller.togglePhoneRecording
@@ -291,7 +280,7 @@ struct ConversationTranslationView: View {
     private func recordButton(
         title: String,
         idleImage: String,
-        activeImages: [String],
+        activeTintRotation: Angle = .zero,
         isActive: Bool,
         isDisabled: Bool,
         action: @escaping () -> Void
@@ -299,7 +288,7 @@ struct ConversationTranslationView: View {
         Button(action: action) {
             VStack(spacing: 12) {
                 if isActive {
-                    RecordingFrameAnimation(imageNames: activeImages)
+                    TranslationRecordingAnimation(size: 60, tintRotation: activeTintRotation)
                 } else {
                     Image(idleImage)
                         .resizable()
@@ -321,23 +310,33 @@ struct ConversationTranslationView: View {
     }
 }
 
-private struct RecordingFrameAnimation: View {
-    let imageNames: [String]
+struct TranslationRecordingAnimation: View {
+    let size: CGFloat
+    var tintRotation: Angle = .zero
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var frameIndex = 0
 
+    private static let frames = [
+        "android_conversation_recording_1",
+        "android_conversation_recording_2",
+        "android_conversation_recording_3",
+        "android_conversation_recording_4"
+    ]
+
     var body: some View {
-        Image(imageNames[frameIndex % imageNames.count])
+        Image(Self.frames[frameIndex])
             .resizable()
             .scaledToFit()
-            .frame(width: 60, height: 60)
-            .task {
+            .frame(width: size, height: size)
+            .hueRotation(tintRotation)
+            .task(id: reduceMotion) {
                 frameIndex = 0
+                guard !reduceMotion else { return }
                 while !Task.isCancelled {
-                    // Match main/res/drawable/anim_translation_recording.xml.
                     try? await Task.sleep(nanoseconds: 180_000_000)
                     guard !Task.isCancelled else { return }
-                    frameIndex = (frameIndex + 1) % imageNames.count
+                    frameIndex = (frameIndex + 1) % Self.frames.count
                 }
             }
     }

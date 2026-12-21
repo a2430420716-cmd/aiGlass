@@ -881,19 +881,33 @@ enum AstraA1BleProtocol {
     }
 
     static func parseGetDevInfoResponse(_ data: Data) -> (key: String, value: String, rawValue: Data)? {
-        guard data.count >= 19 else { return nil }
-        let dataLength = Int(data[10]) | (Int(data[11]) << 8)
-        guard data.count >= 12 + dataLength, dataLength >= 7 else { return nil }
+        parseGetDevInfoResponses(data).first
+    }
 
-        let keyData = data.subdata(in: 12..<17)
-        let key = String(bytes: keyData.filter { $0 != 0 }, encoding: .utf8)?
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let valueLength = Int(data[17]) | (Int(data[18]) << 8)
-        guard data.count >= 19 + valueLength else { return nil }
-        let valueData = data.subdata(in: 19..<(19 + valueLength))
-        let value = String(data: valueData, encoding: .utf8)?
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return (key, value, valueData)
+    /// 解析完整 getdevinfo payload。新固件可在同一帧连续返回 stor0、stor1。
+    static func parseGetDevInfoResponses(_ data: Data) -> [(key: String, value: String, rawValue: Data)] {
+        guard data.count >= 12 else { return [] }
+        let dataLength = Int(data[10]) | (Int(data[11]) << 8)
+        let end = 12 + dataLength
+        guard dataLength >= 7, data.count >= end else { return [] }
+
+        var results: [(key: String, value: String, rawValue: Data)] = []
+        var offset = 12
+        while offset < end {
+            guard offset + 7 <= end else { return [] }
+            let keyData = data.subdata(in: offset..<(offset + 5))
+            let key = String(bytes: keyData.filter { $0 != 0 }, encoding: .utf8)?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let valueLength = Int(data[offset + 5]) | (Int(data[offset + 6]) << 8)
+            let valueEnd = offset + 7 + valueLength
+            guard valueEnd <= end else { return [] }
+            let valueData = data.subdata(in: (offset + 7)..<valueEnd)
+            let value = String(data: valueData, encoding: .utf8)?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            results.append((key, value, valueData))
+            offset = valueEnd
+        }
+        return offset == end ? results : []
     }
 
     /// batteryntf：眼镜连上后约每 2 分钟主动上报一次，payload 首字节为 0-100 的电量百分比。
@@ -961,7 +975,7 @@ enum AstraA1BleProtocol {
         return (nil, isCharging)
     }
 
-    /// 将 stor0 返回值格式化为 UI 展示（如 `3584/32768` → `3.5GB/32GB`）。
+    /// 保留旧的字符串格式化入口，供历史调用和诊断使用。
     static func formatStorageDisplay(_ value: String) -> String {
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed.uppercased() != "N/A" else { return "—" }
@@ -975,6 +989,40 @@ enum AstraA1BleProtocol {
         }
 
         return formatStorageComponent(trimmed)
+    }
+
+    /// 按 Android 关于设备页计算「已使用/总容量」。free 和 total 可以是 MB 数字，
+    /// 也可以是 K/M/G/T 后缀字符串，均按 1024 进位。
+    static func formatStorageUsedDisplay(
+        freeValue: String,
+        totalValue: String?,
+        fallbackTotalGB: Double
+    ) -> String {
+        guard let freeGB = storageValueInGB(freeValue), freeGB.isFinite, freeGB >= 0 else { return "—" }
+        let totalGB = totalValue.flatMap(storageValueInGB).flatMap { $0 > 0 ? $0 : nil } ?? fallbackTotalGB
+        guard totalGB.isFinite, totalGB > 0 else { return "—" }
+        let usedGB = min(totalGB, max(0, totalGB - freeGB))
+        return "\(formatGB(usedGB))GB/\(formatGB(totalGB))GB"
+    }
+
+    private static func storageValueInGB(_ raw: String) -> Double? {
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        guard !text.isEmpty, text != "N/A" else { return nil }
+        let pattern = #"^([0-9]+(?:\.[0-9]+)?)\s*(TB|GB|G|MB|M|KB|K|B)?$"#
+        guard let range = text.range(of: pattern, options: .regularExpression) else { return nil }
+        let match = String(text[range])
+        let numberText = match.replacingOccurrences(of: #"[^0-9.]"#, with: "", options: .regularExpression)
+        guard let number = Double(numberText), number.isFinite, number >= 0 else { return nil }
+        if match.hasSuffix("TB") { return number * 1024 }
+        if match.hasSuffix("GB") || match.hasSuffix("G") { return number }
+        if match.hasSuffix("MB") || match.hasSuffix("M") || (!match.contains(where: { $0.isLetter })) { return number / 1024 }
+        if match.hasSuffix("KB") || match.hasSuffix("K") { return number / (1024 * 1024) }
+        if match.hasSuffix("B") { return number / (1024 * 1024 * 1024) }
+        return nil
+    }
+
+    private static func formatGB(_ value: Double) -> String {
+        abs(value.rounded() - value) < 0.05 ? String(format: "%.0f", value) : String(format: "%.1f", value)
     }
 
     private static func formatStorageComponent(_ raw: String) -> String {

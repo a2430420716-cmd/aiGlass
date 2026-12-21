@@ -22,7 +22,9 @@ struct DeviceAboutView: View {
     }
 
     private var glassImageName: String {
-        boundDevice?.cardImageName ?? "glass2"
+        guard let boundDevice else { return "glass2" }
+        let model = GlassDeviceModel(modelName: boundDevice.modelName ?? "", deviceType: boundDevice.deviceType)
+        return model == .astraA1 ? model.connectedImageName : model.imageName
     }
 
     private var isAboutDeviceAvailable: Bool {
@@ -105,7 +107,7 @@ struct DeviceAboutView: View {
             AboutCardDivider()
             DeviceAboutRow(title: L10n.t("序列号", "Serial number"), value: displaySerialNumber)
             AboutCardDivider()
-            DeviceAboutRow(title: L10n.t("蓝牙标识", "Bluetooth Identifier"), value: displayMACAddress)
+            DeviceAboutRow(title: L10n.t("眼镜MAC地址", "Glasses MAC address"), value: displayMACAddress)
         }
     }
 
@@ -151,9 +153,11 @@ struct DeviceAboutView: View {
         ) ?? placeholder
     }
 
-    /// iOS 不向第三方 App 提供 BLE 真实 MAC；展示 CoreBluetooth 外设 UUID（绑定接口 serial_number 同值）。
+    /// 一代眼镜通过 0x21 回传真实 BLE MAC，与 Android 关于设备页使用同一来源。
+    /// 二代未提供可读 MAC 时，回退到 iOS CoreBluetooth 外设标识。
     private var displayMACAddress: String {
-        (isAboutDeviceAvailable ? nonEmpty(ble.deviceBluetoothIdentifier) : nil)
+        (isAboutDeviceAvailable ? nonEmpty(ble.deviceHardwareAddress) : nil)
+            ?? (isAboutDeviceAvailable ? nonEmpty(ble.deviceBluetoothIdentifier) : nil)
             ?? nonEmpty(boundDevice?.serialNumber) ?? placeholder
     }
 

@@ -522,7 +522,10 @@ struct GlassesSettingsView: View {
                 if showsCapability(\.wearingDetection) {
                     SettingsToggleRow(
                         title: L10n.t("摘下休眠", "Sleep when removed"),
-                        subtitle: L10n.t("开启后，摘下眼镜进入休眠状态，摘下后 180 秒进入休眠", "When on, glasses sleep after removal. Sleep starts 180 seconds after removal."),
+                        subtitle: L10n.t(
+                            "关闭此功能，摘下眼镜后眼镜的 Wi-Fi 及蓝牙将不会被断开。若长期关闭此功能，设备可能会极速耗电。",
+                            "When disabled, Wi-Fi and Bluetooth stay connected after you remove the glasses. Leaving this feature off may drain the battery quickly."
+                        ),
                         isOn: Binding(
                             get: { sleepWhenRemoved },
                             set: { applyWearDetection($0) }
@@ -568,7 +571,10 @@ struct GlassesSettingsView: View {
                         title: L10n.t("短视频时间长度", "Video clip duration"),
                         value: pairingCoordinator.astraA1BleManager.isRecordDurationSettingPending
                             ? L10n.t("设置中…", "Setting…") : recordDurationTitle(recordDurationSeconds),
-                        subtitle: L10n.t("设置视频录制时长，达到设定时间后自动停止", "Set recording duration; recording stops automatically at the limit"),
+                        subtitle: L10n.t(
+                            "设置单次录制视频的长度，建议拍摄多段短视频以便后期处理。",
+                            "Set the length of each recording. Shoot several short clips for easier editing."
+                        ),
                         action: { showRecordDurationOptions = true }
                     )
                     .disabled(pairingCoordinator.astraA1BleManager.isRecordDurationSettingPending)
@@ -1032,11 +1038,10 @@ struct GlassesSettingsView: View {
                     SettingsDivider()
                 }
                 SettingsNavigationRow(
-                    title: L10n.t("AI语音设置", "AI Voice Settings"),
-                    value: L10n.t("眼镜系统语音", "Glasses System Voice"),
-                    showsChevron: false,
+                    title: L10n.t("AI语言设置", "AI language settings"),
+                    value: L10n.t("跟随系统语言", "Follow system language"),
                     action: {
-                        guideAlertMessage = L10n.t("当前使用眼镜系统语音", "Using glasses system voice")
+                        guideAlertMessage = L10n.t("跟随系统语言", "Follow system language")
                     }
                 )
             }

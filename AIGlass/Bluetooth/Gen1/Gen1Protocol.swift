@@ -733,25 +733,22 @@ final class Gen1ImageAssembler {
 
 struct Gen1StorageInfo: Equatable, Sendable {
     let total: String
-    let used: String
-    var displayValue: String { "\(total) / \(used)" }
+    let free: String
 }
 
 enum Gen1StorageParser {
-    static func parse(_ payload: Data) -> String? { parseValues(payload)?.displayValue }
-
-    static func parseValues(_ payload: Data) -> Gen1StorageInfo? {
+    static func parse(_ payload: Data) -> Gen1StorageInfo? {
         let bytes = [UInt8](payload)
         guard bytes.count >= 3, bytes[0] == 0 else { return nil }
         let totalLength = Int(bytes[1])
         guard totalLength > 0, totalLength <= 16, bytes.count >= 3 + totalLength else { return nil }
-        let usedOffset = 2 + totalLength
-        let usedLength = Int(bytes[usedOffset])
-        guard usedLength > 0, usedLength <= 16, bytes.count == usedOffset + 1 + usedLength else { return nil }
-        let total = bytes[2..<usedOffset]
-        let used = bytes[(usedOffset + 1)...]
-        guard total.allSatisfy({ (0x21...0x7E).contains($0) }), used.allSatisfy({ (0x21...0x7E).contains($0) }) else { return nil }
-        return Gen1StorageInfo(total: String(decoding: total, as: UTF8.self), used: String(decoding: used, as: UTF8.self))
+        let freeOffset = 2 + totalLength
+        let freeLength = Int(bytes[freeOffset])
+        guard freeLength > 0, freeLength <= 16, bytes.count == freeOffset + 1 + freeLength else { return nil }
+        let total = bytes[2..<freeOffset]
+        let free = bytes[(freeOffset + 1)...]
+        guard total.allSatisfy({ (0x21...0x7E).contains($0) }), free.allSatisfy({ (0x21...0x7E).contains($0) }) else { return nil }
+        return Gen1StorageInfo(total: String(decoding: total, as: UTF8.self), free: String(decoding: free, as: UTF8.self))
     }
 }
 

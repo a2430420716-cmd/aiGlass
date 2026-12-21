@@ -394,16 +394,18 @@ struct LoginView: View {
 
             Spacer()
 
-            Button {
-                openForgotPassword()
-            } label: {
-                Text(L10n.t("忘记密码?", "forget password?"))
-                    .font(AppTheme.notoSansSC(size: 14, weight: .medium))
-                    .foregroundStyle(AppTheme.primaryText)
-                    .frame(minHeight: 44)
-                    .contentShape(Rectangle())
+            if loginMode == .password {
+                Button {
+                    openForgotPassword()
+                } label: {
+                    Text(L10n.t("忘记密码?", "forget password?"))
+                        .font(AppTheme.notoSansSC(size: 14, weight: .medium))
+                        .foregroundStyle(AppTheme.primaryText)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
         }
     }
 

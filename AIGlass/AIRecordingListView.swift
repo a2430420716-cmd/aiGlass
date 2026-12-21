@@ -558,37 +558,47 @@ struct AIRecordingListView: View {
                 }
             }
 
-            HStack {
+            HStack(spacing: 0) {
                 Button {
                     openEditDialog(for: item)
                 } label: {
                     Image(systemName: "square.and.pencil")
-                        .font(.system(size: 20))
-                        .foregroundStyle(AppTheme.primaryText)
+                        .font(.system(size: 18))
+                        .frame(width: 44, height: 44, alignment: .leading)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(L10n.t("编辑录音", "Edit recording"))
 
                 Button {
                     openDeleteDialog(for: item)
                 } label: {
                     Image(systemName: "trash")
-                        .font(.system(size: 20))
-                        .foregroundStyle(AppTheme.primaryText)
+                        .font(.system(size: 18))
+                        .frame(width: 44, height: 44, alignment: .leading)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .padding(.leading, 8)
+                .accessibilityLabel(L10n.t("删除录音", "Delete recording"))
 
                 Spacer()
 
                 Button {
                     showToast(L10n.t("AI功能暂未开放", "AI is not available yet"))
                 } label: {
-                    Text("AI")
-                        .font(.system(size: 20, weight: .bold))
-                        .foregroundStyle(AppTheme.primaryText)
+                    HStack(alignment: .top, spacing: 1) {
+                        Text("AI")
+                            .font(.system(size: 18, weight: .semibold))
+                        Image(systemName: "sparkle")
+                            .font(.system(size: 8, weight: .semibold))
+                    }
+                    .frame(width: 44, height: 44, alignment: .trailing)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("AI")
             }
+            .foregroundStyle(AppTheme.primaryText)
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 14)

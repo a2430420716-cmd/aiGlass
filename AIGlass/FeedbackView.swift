@@ -4,7 +4,7 @@ struct FeedbackView: View {
     @Binding var showsTabBar: Bool
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var authSession: AuthSession
-    @State private var expandedQuestionID: Int?
+    @State private var isFAQExpanded = true
     @State private var isLoadingProblems = false
 
     private var problemItems: [ProblemItem] {
@@ -34,8 +34,34 @@ struct FeedbackView: View {
         }
     }
 
-    @ViewBuilder
     private var problemListSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Button {
+                isFAQExpanded.toggle()
+            } label: {
+                HStack {
+                    Text(L10n.t("常见问题", "FAQs"))
+                        .font(AppTheme.notoSansSC(size: 15, weight: .medium))
+                    Spacer()
+                    Image(systemName: "triangle.fill")
+                        .font(.system(size: 8))
+                        .rotationEffect(.degrees(isFAQExpanded ? 0 : 180))
+                }
+                .foregroundStyle(AppTheme.primaryText)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(isFAQExpanded ? L10n.t("已展开", "Expanded") : L10n.t("已收起", "Collapsed"))
+
+            if isFAQExpanded {
+                problemListContent
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var problemListContent: some View {
         if isLoadingProblems, problemItems.isEmpty {
             ProgressView()
                 .frame(maxWidth: .infinity)
@@ -47,15 +73,13 @@ struct FeedbackView: View {
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 24)
         } else {
-            VStack(spacing: 0) {
+            LazyVStack(alignment: .leading, spacing: 0) {
                 ForEach(Array(problemItems.enumerated()), id: \.element.id) { index, item in
-                    FAQRowView(
-                        item: item,
-                        isExpanded: expandedQuestionID == item.id
-                    ) {
-                        withAnimation(.easeInOut(duration: 0.2)) {
-                            expandedQuestionID = expandedQuestionID == item.id ? nil : item.id
-                        }
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text(item.title)
+                            .font(AppTheme.notoSansSC(size: 15, weight: .regular))
+                            .foregroundStyle(AppTheme.primaryText)
+                        FAQHTMLContentView(html: item.content)
                     }
 
                     if index < problemItems.count - 1 {
@@ -123,38 +147,6 @@ struct FeedbackView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 16))
         }
         .buttonStyle(.plain)
-    }
-}
-
-private struct FAQRowView: View {
-    let item: ProblemItem
-    let isExpanded: Bool
-    let onTap: () -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .top, spacing: 12) {
-                Text(item.title)
-                    .font(AppTheme.notoSansSC(size: 15, weight: .regular))
-                    .foregroundStyle(AppTheme.primaryText)
-                    .multilineTextAlignment(.leading)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-
-                Image(systemName: "triangle.fill")
-                    .font(.system(size: 8))
-                    .foregroundStyle(AppTheme.primaryText)
-                    .rotationEffect(.degrees(isExpanded ? 180 : 0))
-                    .padding(.top, 6)
-            }
-            .contentShape(Rectangle())
-            .onTapGesture(perform: onTap)
-
-            if isExpanded {
-                FAQHTMLContentView(html: item.content)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .transition(.opacity.combined(with: .move(edge: .top)))
-            }
-        }
     }
 }
 
