@@ -194,7 +194,7 @@ struct TranslationRecordListView: View {
         let storedPrefix = "同声传译记录"
         guard record.title.hasPrefix(storedPrefix) else { return record.title }
         let separator = L10n.usesEnglish ? " " : ""
-        return "\(L10n.liveTranslationTitle)\(separator)\(record.title.dropFirst(storedPrefix.count))"
+        return "\(L10n.liveTranslationHistoryTitle)\(separator)\(record.title.dropFirst(storedPrefix.count))"
     }
 
     private func metaText(for record: SimultaneousTranslationRecord) -> String {

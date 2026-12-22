@@ -34,7 +34,7 @@ enum UnpairCoordinatorTests {
 
         let (gen1, auth1, ble1, target1) = fixture(.gen1G5K61)
         try await gen1.unpairDevice(serialNumber: target1, sn: "fixture-SN")
-        check(ble1.resetCount == 0, "Gen1 must not send unsupported reset or wait 30 seconds")
+        check(ble1.resetCount == 1, "Gen1 sends one factory reset before unbinding")
         check(auth1.events == ["verify", "post"], "Gen1 validates the binding before one unbind request")
         check(auth1.submitted.first?.0 == target1 && auth1.submitted.first?.1 == "fixture-SN", "Unbind uses the requested UUID and SN")
         check(auth1.userInfo?.device.isEmpty == true && pending(target1) == nil, "Successful Gen1 unbinding removes the card and pending record")
@@ -47,24 +47,24 @@ enum UnpairCoordinatorTests {
             preconditionFailure("Network failure must remain visible")
         } catch {}
         check(authRetry.submitted.count == 1, "A failed unbind POST is not automatically repeated")
-        check(bleRetry.resetCount == 0 && pending(retryTarget)?.factoryResetNotRequired == true,
-              "Gen1's reset exemption persists before the uncertain POST")
-        check(pending(retryTarget)?.resetConfirmed == false && pending(retryTarget)?.forceAllowed == false,
-              "Gen1 does not claim data erasure or fabricate force-unbind consent")
+        check(bleRetry.resetCount == 1 && pending(retryTarget)?.factoryResetNotRequired != true,
+              "Gen1 reset acknowledgement persists before the uncertain POST")
+        check(pending(retryTarget)?.resetConfirmed == true && pending(retryTarget)?.forceAllowed == false,
+              "Gen1 records reset acknowledgement without fabricating force-unbind consent")
         check(authRetry.userInfo?.device.count == 1, "A failed request preserves the saved binding")
         authRetry.unbindError = nil
         // Recreate coordinator after disconnect. The stored exemption permits continuation.
         let resumed = UnpairCoordinatorProbe(auth: authRetry, ble: bleRetry)
         try await resumed.unpairDevice(serialNumber: retryTarget, sn: "fixture-SN")
         check(authRetry.verifyCount == 2 && authRetry.submitted.count == 2, "Explicit retry verifies binding and submits once")
-        check(bleRetry.resetCount == 0 && pending(retryTarget) == nil, "Offline Gen1 retry never falls back into a reset wait")
+        check(bleRetry.resetCount == 1 && pending(retryTarget) == nil, "Gen1 retry reuses confirmed reset without repeating it")
 
         let (reconcile, authGone, bleGone, goneTarget) = fixture(.gen1G5K61)
         authGone.unbindError = UnpairProbeError.network
         do { try await reconcile.unpairDevice(serialNumber: goneTarget, sn: "fixture-SN") } catch {}
         authGone.stillBound = false
         try await reconcile.unpairDevice(serialNumber: goneTarget, sn: "fixture-SN")
-        check(authGone.submitted.count == 1 && bleGone.resetCount == 0,
+        check(authGone.submitted.count == 1 && bleGone.resetCount == 1,
               "Confirmed server absence finishes without repeating POST or reset")
 
         let (gen2, auth2, ble2, target2) = fixture(.gen2)
@@ -97,12 +97,9 @@ enum UnpairCoordinatorTests {
               "Gen2 cloud retry still skips its previously acknowledged reset")
 
         let (resetGen1, authResetGen1, bleResetGen1, resetGen1Target) = fixture(.gen1G5K61)
-        do {
-            try await resetGen1.unpairDevice(serialNumber: resetGen1Target, sn: "fixture-SN", fromFactoryReset: true)
-            preconditionFailure("The factory reset entry must reject a Gen1 connection")
-        } catch {}
-        check(bleResetGen1.resetCount == 0 && authResetGen1.submitted.isEmpty,
-              "The factory reset entry cannot fall back to account-only unbinding")
+        try await resetGen1.unpairDevice(serialNumber: resetGen1Target, sn: "fixture-SN", fromFactoryReset: true)
+        check(bleResetGen1.resetCount == 1 && authResetGen1.submitted.count == 1,
+              "The factory reset entry resets Gen1 before account unbinding")
 
         let (unknown, authUnknown, bleUnknown, unknownTarget) = fixture(.unknown)
         do { try await unknown.unpairDevice(serialNumber: unknownTarget, sn: "fixture-SN") } catch {}

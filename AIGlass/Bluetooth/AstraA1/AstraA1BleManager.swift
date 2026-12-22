@@ -152,6 +152,7 @@ final class AstraA1BleManager: NSObject, ObservableObject {
     /// 拍照/录像等动作被拒绝或失败时的提示文案（供 UI 弹窗）。
     @Published var mediaActionAlertMessage: String?
     @Published var mediaActionToastMessage: String?
+    private var minimumVideoDurationWarningShown = false
     /// 拍照进行中（点按后到 PHOTO_TAKING→STANDBY）。
     var photoActionBlocked: Bool { isTakingPhoto }
     /// 已拿到绑定所需的设备信息（或超时降级）。
@@ -2669,9 +2670,10 @@ final class AstraA1BleManager: NSObject, ObservableObject {
     var deviceStorageDisplay: String {
         guard let deviceStorage else { return "—" }
         let fallbackTotalGB: Double = deviceGeneration == .gen1G5K61 ? 4 : 64
+        // UI 验收要求按设备代际固定总容量，避免旧协议或扩展字段改变展示格式。
         return AstraA1BleProtocol.formatStorageUsedDisplay(
             freeValue: deviceStorage,
-            totalValue: deviceStorageTotal,
+            totalValue: nil,
             fallbackTotalGB: fallbackTotalGB
         )
     }
@@ -3738,6 +3740,7 @@ final class AstraA1BleManager: NSObject, ObservableObject {
         // recording evidence before enabling Stop Video or showing a started message.
         isVideoStarting = true
         isVideoRecording = false
+        minimumVideoDurationWarningShown = false
         isVideoStopping = false
         // The glasses own the recording duration and confirm completion with
         // a recording -> standby transition.
@@ -3755,10 +3758,12 @@ final class AstraA1BleManager: NSObject, ObservableObject {
         let remaining = homeVideoCapture.stopDelayRemaining(at: ProcessInfo.processInfo.systemUptime)
         guard remaining == 0 else {
             let seconds = Int(ceil(remaining))
-            mediaActionToastMessage = L10n.t("录像至少需要 3 秒，请再等 \(seconds) 秒后点击停止", "Record for at least 3 seconds. Wait \(seconds) more second(s), then tap Stop.")
+            minimumVideoDurationWarningShown = true
+            mediaActionToastMessage = L10n.t("录制时间过短，请录制至少3秒", "Recording too short. Please record for at least 3 seconds.")
             logVideoCapture("stop-blocked", detail: "reason=minimum_duration remaining=\(String(format: "%.3f", remaining))s")
             return
         }
+        minimumVideoDurationWarningShown = false
         if !sendHomeVideoStop(source: "manual") {
             mediaActionAlertMessage = L10n.t("发送停止录像命令失败，请重试", "Failed to stop video. Try again.")
         }
@@ -4102,6 +4107,10 @@ final class AstraA1BleManager: NSObject, ObservableObject {
                 self.logVideoCapture("stop-unconfirmed", detail: "elapsed=8s action=query_status completion=false")
                 self.forceQueryDeviceStatus(reason: "video-stop-fallback")
                 if self.scheduleIncomingCallVideoStopRetry() { return }
+                guard !self.minimumVideoDurationWarningShown else {
+                    self.minimumVideoDurationWarningShown = false
+                    return
+                }
                 self.mediaActionToastMessage = L10n.t("尚未确认录像已停止，正在查询设备状态，请稍后重试", "Recording stop is not confirmed. Checking device status; please try again shortly.")
             }
         }
@@ -5352,7 +5361,7 @@ final class AstraA1BleManager: NSObject, ObservableObject {
     func resetDeviceBeforeUnpair() async throws {
         try Task.checkCancellation()
         guard unpairFactoryResetConfirmation == nil,
-              deviceGeneration == .gen2, isDeviceAvailable,
+              (deviceGeneration == .gen2 || deviceGeneration == .gen1G5K61), isDeviceAvailable,
               !isFirmwareUpgradeFlowBusy,
               let targetID = connectedPeripheral?.identifier else {
             throw ImportBLEError.failed(L10n.t("请连接当前眼镜后重试解绑", "Connect these glasses before unpairing"))

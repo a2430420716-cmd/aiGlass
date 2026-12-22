@@ -404,11 +404,11 @@ struct GlassesSettingsView: View {
             }
         } message: {
             Text(settingsDeviceGeneration == .gen1G5K61 ? L10n.t(
-                "解除配对后，此眼镜将从当前账号移除，眼镜中已保存的媒体文件不会自动清除。是否继续？",
-                "Unpairing removes these glasses from your account. Saved media on the glasses will not be erased automatically. Continue?"
+                "解除配对后，眼镜端的所有数据将被清空且无法恢复，是否继续？",
+                "Unpairing will permanently erase all data on your glasses. This action cannot be undone. Do you want to continue?"
             ) : L10n.t(
                 "解除配对后，眼镜端的所有数据将被清空且无法恢复，是否继续？",
-                "Unpairing will erase all data on the glasses permanently. Do you want to continue?"
+                "Unpairing will permanently erase all data on your glasses. This action cannot be undone. Do you want to continue?"
             ))
         }
         .alert(L10n.t("继续完成解绑", "Complete unpairing"), isPresented: $showResumeUnpairConfirmation) {
@@ -524,7 +524,7 @@ struct GlassesSettingsView: View {
                         title: L10n.t("摘下休眠", "Sleep when removed"),
                         subtitle: L10n.t(
                             "关闭此功能，摘下眼镜后眼镜的 Wi-Fi 及蓝牙将不会被断开。若长期关闭此功能，设备可能会极速耗电。",
-                            "When disabled, Wi-Fi and Bluetooth stay connected after you remove the glasses. Leaving this feature off may drain the battery quickly."
+                            "When disabled, Wi-Fi and Bluetooth remain connected when you take off the glasses. Keeping this disabled may drain the battery quickly."
                         ),
                         isOn: Binding(
                             get: { sleepWhenRemoved },
@@ -573,7 +573,7 @@ struct GlassesSettingsView: View {
                             ? L10n.t("设置中…", "Setting…") : recordDurationTitle(recordDurationSeconds),
                         subtitle: L10n.t(
                             "设置单次录制视频的长度，建议拍摄多段短视频以便后期处理。",
-                            "Set the length of each recording. Shoot several short clips for easier editing."
+                            "Set the maximum length for a single video recording. We recommend shooting multiple short clips for easier editing."
                         ),
                         action: { showRecordDurationOptions = true }
                     )
@@ -1093,13 +1093,11 @@ struct GlassesSettingsView: View {
                 } label: {
                     SettingsNavigationLinkLabel(title: L10n.t("关于设备", "About device"))
                 }
-                if !isGen1SettingsDevice {
-                    SettingsDivider()
-                    SettingsNavigationRow(
-                        title: L10n.t("恢复出厂设置", "Factory reset"),
-                        action: { prepareFactoryReset() }
-                    )
-                }
+                SettingsDivider()
+                SettingsNavigationRow(
+                    title: L10n.t("恢复出厂设置", "Factory reset"),
+                    action: { prepareFactoryReset() }
+                )
             }
         }
     }
@@ -1155,7 +1153,7 @@ struct GlassesSettingsView: View {
         // account's bound card and ask explicitly before server-only removal.
         // A separate userinfo refresh must not block reaching this decision.
         let next = isGlassesConnected
-            ? (settingsDeviceGeneration == .gen1G5K61 ? "unbind_without_reset" : "reset_then_unbind")
+            ? "reset_then_unbind"
             : "confirm_forced_unbind"
         DebugLogStore.logConnect("unbind: settings preflight", detail: "target=\(serial) localTargetAvailable=\(isGlassesConnected) cloudConnectionIgnored=true freshBindingCheckAfterConfirmation=true next=\(next)")
         if isGlassesConnected {

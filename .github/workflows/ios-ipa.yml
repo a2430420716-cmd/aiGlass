@@ -134,7 +134,7 @@ jobs:
       - name: 上传安装包
         uses: actions/upload-artifact@v4
         with:
-          name: MOCO AI-1.2.1-107-${{ inputs.export_method }}
+          name: MOCO AI-1.2.1-108-${{ inputs.export_method }}
           path: build/ipa/*.ipa
           if-no-files-found: error
           retention-days: 7

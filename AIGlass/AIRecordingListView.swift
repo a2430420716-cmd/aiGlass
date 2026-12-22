@@ -307,7 +307,7 @@ struct AIRecordingListView: View {
                                     .resizable()
                                     .scaledToFit()
                                     .frame(width: 24, height: 24)
-                                    .frame(width: 44, height: 44, alignment: .trailing)
+                                    .frame(width: 44, height: 40, alignment: .trailing)
                             }
                             .buttonStyle(.plain)
                         }
@@ -558,13 +558,15 @@ struct AIRecordingListView: View {
                 }
             }
 
-            HStack(spacing: 0) {
+            HStack(spacing: 12) {
                 Button {
                     openEditDialog(for: item)
                 } label: {
-                    Image(systemName: "square.and.pencil")
-                        .font(.system(size: 18))
-                        .frame(width: 44, height: 44, alignment: .leading)
+                    Image("android_index_edit")
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 22, height: 22)
+                        .frame(width: 40, height: 40, alignment: .leading)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -574,8 +576,8 @@ struct AIRecordingListView: View {
                     openDeleteDialog(for: item)
                 } label: {
                     Image(systemName: "trash")
-                        .font(.system(size: 18))
-                        .frame(width: 44, height: 44, alignment: .leading)
+                        .font(.system(size: 20, weight: .regular))
+                        .frame(width: 40, height: 40, alignment: .leading)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -592,7 +594,7 @@ struct AIRecordingListView: View {
                         Image(systemName: "sparkle")
                             .font(.system(size: 8, weight: .semibold))
                     }
-                    .frame(width: 44, height: 44, alignment: .trailing)
+                    .frame(width: 44, height: 40, alignment: .trailing)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)

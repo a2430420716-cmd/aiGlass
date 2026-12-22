@@ -548,8 +548,9 @@ final class PairingCoordinator: ObservableObject {
                 let targetConnected = isCurrentDevice && astraA1BleManager.isDeviceAvailable
                 liveSN = isCurrentDevice ? astraA1BleManager.deviceSN?.trimmingCharacters(in: .whitespacesAndNewlines) : nil
                 if fromFactoryReset, !recovery.resetConfirmed {
-                    guard targetConnected, astraA1BleManager.deviceGeneration == .gen2 else {
-                        throw APIError.server(message: L10n.t("请先连接需要恢复出厂设置的二代眼镜", "Connect the second-generation glasses you want to reset first"), code: -1)
+                    guard targetConnected,
+                          astraA1BleManager.deviceGeneration == .gen2 || astraA1BleManager.deviceGeneration == .gen1G5K61 else {
+                        throw APIError.server(message: L10n.t("请先连接需要恢复出厂设置的眼镜", "Connect the glasses you want to reset first"), code: -1)
                     }
                 }
                 guard recovery.resetConfirmed || recovery.factoryResetNotRequired == true
@@ -561,21 +562,14 @@ final class PairingCoordinator: ObservableObject {
                     guard astraA1BleManager.deviceGeneration != .unknown else {
                         throw APIError.server(message: L10n.t("正在识别设备，请稍后重试解绑", "Identifying the glasses. Try unpairing again shortly"), code: -1)
                     }
-                    if astraA1BleManager.deviceGeneration == .gen1G5K61 {
-                        // Android skips unsupported factory reset on Gen1. Do not
-                        // wait for 0x08 or pretend its media data has been erased.
-                        recovery.factoryResetNotRequired = true
-                        DebugLogStore.logConnect("unbind: skip unsupported Gen1 factory reset", detail: "target=\(targetSerial) generation=gen1G5K61 resetCommandSent=false resetConfirmed=false next=server_unbind")
-                    } else {
-                        isWaitingForUnpairFactoryReset = true
-                        do { try await astraA1BleManager.resetDeviceBeforeUnpair() }
-                        catch { isWaitingForUnpairFactoryReset = false; throw error }
-                        isWaitingForUnpairFactoryReset = false
-                        recovery.resetConfirmed = true
-                        // Preserve the original account's reset acknowledgement even
-                        // if sign-in changes before cloud unbinding can finish.
-                        DeviceUnpairRecoveryStore.save(recovery)
-                    }
+                    isWaitingForUnpairFactoryReset = true
+                    do { try await astraA1BleManager.resetDeviceBeforeUnpair() }
+                    catch { isWaitingForUnpairFactoryReset = false; throw error }
+                    isWaitingForUnpairFactoryReset = false
+                    recovery.resetConfirmed = true
+                    // Preserve the original account's reset acknowledgement even
+                    // if sign-in changes before cloud unbinding can finish.
+                    DeviceUnpairRecoveryStore.save(recovery)
                 }
                 try Task.checkCancellation()
                 guard authSession.isLoggedIn, authSession.token == accountToken,

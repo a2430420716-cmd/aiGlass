@@ -256,7 +256,7 @@ struct ConversationTranslationView: View {
         HStack(spacing: 16) {
             recordButton(
                 title: controller.glassesStopping ? L10n.t("正在结束…", "Finishing…")
-                    : (controller.glassesActive ? L10n.t("停止录音", "Stop recording") : L10n.t("眼镜录音", "Glasses record")),
+                    : (controller.glassesActive ? L10n.t("停止眼镜录音", "Stop glasses recording") : L10n.t("眼镜录音", "Glasses record")),
                 idleImage: "android_conversation_glasses_record",
                 isActive: controller.glassesActive && !controller.glassesStopping,
                 isDisabled: controller.phoneActive || controller.glassesStopping,
@@ -264,7 +264,7 @@ struct ConversationTranslationView: View {
             )
 
             recordButton(
-                title: controller.phoneActive ? L10n.t("停止录音", "Stop recording") : L10n.t("手机录音", "Phone record"),
+                title: controller.phoneActive ? L10n.t("停止手机录音", "Stop phone recording") : L10n.t("手机录音", "Phone record"),
                 idleImage: "android_conversation_phone_record",
                 activeTintRotation: .degrees(40),
                 isActive: controller.phoneActive,
@@ -288,12 +288,12 @@ struct ConversationTranslationView: View {
         Button(action: action) {
             VStack(spacing: 12) {
                 if isActive {
-                    TranslationRecordingAnimation(size: 60, tintRotation: activeTintRotation)
+                    TranslationRecordingAnimation(size: 48, tintRotation: activeTintRotation)
                 } else {
                     Image(idleImage)
                         .resizable()
                         .scaledToFit()
-                        .frame(width: 60, height: 60)
+                        .frame(width: 48, height: 48)
                 }
 
                 Text(title)

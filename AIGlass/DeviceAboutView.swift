@@ -24,7 +24,7 @@ struct DeviceAboutView: View {
     private var glassImageName: String {
         guard let boundDevice else { return "glass2" }
         let model = GlassDeviceModel(modelName: boundDevice.modelName ?? "", deviceType: boundDevice.deviceType)
-        return model == .astraA1 ? model.connectedImageName : model.imageName
+        return model.connectedImageName
     }
 
     private var isAboutDeviceAvailable: Bool {
@@ -100,7 +100,7 @@ struct DeviceAboutView: View {
             DeviceAboutRow(
                 title: L10n.t("设备名称", "Device name"),
                 value: displayName,
-                showsChevron: true
+                showsChevron: false
             )
             AboutCardDivider()
             DeviceAboutRow(title: L10n.t("设备型号", "Model"), value: displayHardwareModel)
@@ -188,7 +188,8 @@ struct DeviceAboutView: View {
             return L10n.t("加载中...", "Loading…")
         }
         if ble.deviceStorage != nil {
-            return ble.deviceStorageDisplay
+            let separator = L10n.usesEnglish ? " " : ""
+            return L10n.t("已使用", "Used") + separator + ble.deviceStorageDisplay
         }
         return placeholder
     }

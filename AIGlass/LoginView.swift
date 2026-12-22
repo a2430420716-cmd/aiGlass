@@ -17,7 +17,7 @@ struct LoginView: View {
     @EnvironmentObject private var authSession: AuthSession
     @FocusState private var focusedField: Field?
 
-    @State private var loginMode: LoginMode = .password
+    @State private var loginMode: LoginMode = BackendRouting.isChina ? .sms : .password
     @State private var phoneNumber = ""
     @State private var verificationCode = ""
     @State private var password = ""
@@ -56,7 +56,9 @@ struct LoginView: View {
 
     private var accountPlaceholder: String {
         if loginMode == .password {
-            return L10n.t("请输入账号/手机号/邮箱", "Enter username, phone number or email")
+            return isChinaIP
+                ? L10n.t("请输入手机号", "Phone number")
+                : L10n.t("请输入邮箱", "Email")
         }
         return isChinaIP ? L10n.t("请输入手机号", "Phone number") : L10n.t("请输入邮箱", "Email")
     }
@@ -398,7 +400,7 @@ struct LoginView: View {
                 Button {
                     openForgotPassword()
                 } label: {
-                    Text(L10n.t("忘记密码?", "forget password?"))
+                    Text(L10n.t("忘记密码", "Forgot password"))
                         .font(AppTheme.notoSansSC(size: 14, weight: .medium))
                         .foregroundStyle(AppTheme.primaryText)
                         .frame(minHeight: 44)
@@ -589,6 +591,8 @@ struct LoginView: View {
     private func applyAccountMode(isChinaIP: Bool) {
         let previousIsChinaIP = self.isChinaIP
         self.isChinaIP = isChinaIP
+        // 国内登录页默认手机号验证码登录，海外登录页默认邮箱密码登录。
+        loginMode = isChinaIP ? .sms : .password
         accountModeResolved = true
         // 切换输入类型时清掉不兼容内容，避免手机号残留在邮箱框。
         if previousIsChinaIP != isChinaIP {
