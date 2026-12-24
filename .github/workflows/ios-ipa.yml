@@ -19,7 +19,7 @@ permissions:
 
 jobs:
   ipa:
-    runs-on: xcode-27
+    runs-on: xcode-27-xlarge
     timeout-minutes: 60
     env:
       EXPORT_METHOD: ${{ inputs.export_method }}
