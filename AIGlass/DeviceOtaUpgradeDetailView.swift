@@ -19,6 +19,7 @@ struct DeviceOtaUpgradeDetailView: View {
     @State private var gen1WifiSSID = ""
     @State private var gen1WifiPassword = ""
     @State private var hasEditedGen1WifiSSID = false
+    @State private var showsGen1WifiDialog = false
     @StateObject private var wifiSSIDReader = CurrentWifiSSIDReader()
 
     init(kind: OtaUpgradeKind, offer: DeviceFirmwareUpdateCoordinator.UpdateOffer, ble: AstraA1BleManager) {
@@ -123,9 +124,6 @@ struct DeviceOtaUpgradeDetailView: View {
                             manualWifiSection(wifi)
                         }
                         contentSection
-                        if needsGen1Wifi, !isUpgradingForThisPage {
-                            gen1WifiSection
-                        }
                     }
                     .padding(.horizontal, 20)
                     .padding(.top, 12)
@@ -157,6 +155,11 @@ struct DeviceOtaUpgradeDetailView: View {
                 ble.refreshDeviceVersionsAndStorage()
             }
         }
+        .onChangeCompat(of: failureMessage) { message in
+            guard let message,
+                  message.contains("眼镜电量低于80%") || message.contains("眼镜电量低于50%") else { return }
+            batteryAlertMessage = message
+        }
         .onChangeCompat(of: isUpgradingForThisPage) { upgrading in
             if upgrading { wifiSSIDReader.cancel() }
         }
@@ -186,6 +189,11 @@ struct DeviceOtaUpgradeDetailView: View {
             Button(L10n.t("知道了", "Got it"), role: .cancel) {}
         } message: {
             Text(batteryAlertMessage ?? "")
+        }
+        .overlay {
+            if showsGen1WifiDialog {
+                gen1WifiDialog
+            }
         }
     }
 
@@ -349,34 +357,68 @@ struct DeviceOtaUpgradeDetailView: View {
         return text
     }
 
-    private var gen1WifiSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(L10n.t("为眼镜连接 Wi-Fi", "Connect Glasses to Wi-Fi"))
-                .font(AppTheme.notoSansSC(size: 15, weight: .bold))
-                .foregroundStyle(AppTheme.primaryText)
-            Text(L10n.t("请输入可上网的 2.4 GHz Wi-Fi 名称与密码，密码为必填项。", "Enter the name and password of a 2.4 GHz Wi-Fi network with internet access. A password is required."))
-                .font(AppTheme.notoSansSC(size: 13, weight: .regular))
-                .foregroundStyle(AppTheme.secondaryText)
-                .fixedSize(horizontal: false, vertical: true)
-            TextField(L10n.t("Wi-Fi 名称（SSID）", "Wi-Fi Name (SSID)"), text: Binding(
-                get: { gen1WifiSSID },
-                set: { value in
-                    hasEditedGen1WifiSSID = true
-                    gen1WifiSSID = value
-                    wifiSSIDReader.cancel()
+    private var gen1WifiDialog: some View {
+        ZStack {
+            Color.black.opacity(0.35)
+                .ignoresSafeArea()
+                .onTapGesture { showsGen1WifiDialog = false }
+
+            VStack(alignment: .leading, spacing: 14) {
+                Text(L10n.t("为眼镜连接 Wi-Fi", "Connect Glasses to Wi-Fi"))
+                    .font(AppTheme.notoSansSC(size: 18, weight: .bold))
+                    .foregroundStyle(AppTheme.primaryText)
+
+                Text(L10n.t(
+                    "请输入可上网的 2.4 GHz Wi-Fi 名称与密码，密码为必填项。",
+                    "Enter the name and password of a 2.4 GHz Wi-Fi network with internet access. A password is required."
+                ))
+                    .font(AppTheme.notoSansSC(size: 13, weight: .regular))
+                    .foregroundStyle(AppTheme.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                TextField(L10n.t("Wi-Fi 名称（SSID）", "Wi-Fi Name (SSID)"), text: Binding(
+                    get: { gen1WifiSSID },
+                    set: { value in
+                        hasEditedGen1WifiSSID = true
+                        gen1WifiSSID = value
+                        wifiSSIDReader.cancel()
+                    }
+                ))
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .textFieldStyle(.roundedBorder)
+
+                SecureField(L10n.t("Wi-Fi 密码", "Wi-Fi Password"), text: $gen1WifiPassword)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .textFieldStyle(.roundedBorder)
+
+                HStack(spacing: 12) {
+                    Button(L10n.t("取消", "Cancel")) {
+                        showsGen1WifiDialog = false
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .background(Color(red: 0.92, green: 0.92, blue: 0.92))
+                    .foregroundStyle(AppTheme.primaryText)
+                    .clipShape(Capsule())
+
+                    Button(L10n.t("确定", "Continue")) {
+                        confirmGen1WifiUpgrade()
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .background(AppTheme.primaryText)
+                    .foregroundStyle(.white)
+                    .clipShape(Capsule())
                 }
-            ))
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .textFieldStyle(.roundedBorder)
-            SecureField(L10n.t("Wi-Fi 密码", "Wi-Fi Password"), text: $gen1WifiPassword)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .textFieldStyle(.roundedBorder)
+                .font(AppTheme.notoSansSC(size: 15, weight: .medium))
+            }
+            .padding(20)
+            .frame(maxWidth: 420)
+            .background(AppTheme.cardBackground)
+            .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+            .padding(.horizontal, 24)
         }
-        .padding(16)
-        .background(AppTheme.cardBackground)
-        .clipShape(RoundedRectangle(cornerRadius: 16))
+        .transition(.opacity)
     }
 
     private var upgradeButton: some View {
@@ -518,29 +560,42 @@ struct DeviceOtaUpgradeDetailView: View {
             batteryAlertMessage = L10n.t("未读取到完整版本信息，请返回并重新连接眼镜后重试。", "Complete version information was not received. Go back, reconnect your glasses, and try again.")
             return
         }
-        // Gen1 main firmware queries 0x05 before enforcing its 80% gate. A stale
-        // cached low value must not prevent that fresh query from being sent.
-        if !needsGen1Wifi, let message = ble.firmwareUpgradeBatteryAlertMessage {
+
+        if needsGen1Wifi {
+            showsGen1WifiDialog = true
+            return
+        }
+
+        // Gen2 and Gen1 Bluetooth OTA use the connected generation battery gate.
+        if let message = ble.firmwareUpgradeBatteryAlertMessage {
             batteryAlertMessage = message
             ble.queryBatteryOnly()
             return
         }
 
-        var gen1Wifi: Gen1FirmwareWifiCredentials?
-        if needsGen1Wifi {
-            do {
-                _ = try Gen1FirmwareUpdateProtocol.wifiPayload(ssid: gen1WifiSSID, password: gen1WifiPassword)
-                guard !gen1WifiPassword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                    batteryAlertMessage = L10n.t("请输入 Wi-Fi 密码", "Please enter the Wi-Fi password")
-                    return
-                }
-                gen1Wifi = Gen1FirmwareWifiCredentials(ssid: gen1WifiSSID, password: gen1WifiPassword)
-            } catch {
-                batteryAlertMessage = error.localizedDescription
+        beginUpgrade(gen1Wifi: nil)
+    }
+
+    private func confirmGen1WifiUpgrade() {
+        guard !otaManager.isUpgrading else { return }
+        do {
+            _ = try Gen1FirmwareUpdateProtocol.wifiPayload(ssid: gen1WifiSSID, password: gen1WifiPassword)
+            guard !gen1WifiPassword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                showsGen1WifiDialog = false
+                batteryAlertMessage = L10n.t("请输入 Wi-Fi 密码", "Please enter the Wi-Fi password")
                 return
             }
+        } catch {
+            showsGen1WifiDialog = false
+            batteryAlertMessage = error.localizedDescription
+            return
         }
 
+        showsGen1WifiDialog = false
+        beginUpgrade(gen1Wifi: Gen1FirmwareWifiCredentials(ssid: gen1WifiSSID, password: gen1WifiPassword))
+    }
+
+    private func beginUpgrade(gen1Wifi: Gen1FirmwareWifiCredentials?) {
         switch kind {
         case .bluetooth:
             updateCoordinator.beginBluetoothUpgrade(

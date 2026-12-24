@@ -82,7 +82,8 @@ struct DeviceCardData: Identifiable, Equatable {
             serialNumber: serialNumber,
             hardwareSN: hardwareSN,
             batteryPercent: isConnected ? batteryPercent : nil,
-            imageName: isConnected ? (connectedImageName ?? imageName) : imageName,
+            // 首页卡片沿用型号基础图。已连接状态只更新状态与电量，避免切换到详情页专用图片。
+            imageName: imageName,
             isFindDevice: isFindDevice,
             isCharging: isConnected ? isCharging : false,
             isConnected: isConnected
@@ -1169,8 +1170,7 @@ private struct DeviceCarouselSection: View {
             return card.withConnection(
                 isConnected: connected,
                 batteryPercent: connected ? ble.deviceBatteryPercent : nil,
-                isCharging: connected && model == .astraA1 && ble.deviceGeneration == .gen2 && ble.deviceIsCharging,
-                connectedImageName: model.connectedImageName
+                isCharging: connected && model == .astraA1 && ble.deviceGeneration == .gen2 && ble.deviceIsCharging
             )
         }
     }

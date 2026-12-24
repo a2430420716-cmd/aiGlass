@@ -565,7 +565,7 @@ struct AIRecordingListView: View {
                     Image("recording_edit")
                         .resizable()
                         .scaledToFit()
-                        .frame(width: 22, height: 22)
+                        .frame(width: 24, height: 24)
                         .frame(width: 40, height: 40, alignment: .leading)
                         .contentShape(Rectangle())
                 }
@@ -578,7 +578,7 @@ struct AIRecordingListView: View {
                     Image("recording_delete")
                         .resizable()
                         .scaledToFit()
-                        .frame(width: 22, height: 22)
+                        .frame(width: 24, height: 24)
                         .frame(width: 40, height: 40, alignment: .leading)
                         .contentShape(Rectangle())
                 }
@@ -593,7 +593,7 @@ struct AIRecordingListView: View {
                     Image("recording_ai")
                         .resizable()
                         .scaledToFit()
-                        .frame(width: 22, height: 22)
+                        .frame(width: 24, height: 24)
                         .frame(width: 44, height: 40, alignment: .trailing)
                     .contentShape(Rectangle())
                 }

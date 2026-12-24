@@ -4000,6 +4000,14 @@ final class AstraA1BleManager: NSObject, ObservableObject {
             }
 
         case .stopVideo:
+            // Result 6 means clip is below device minimum duration. It is an expected
+            // stop rejection, so clear pending UI state and query status without alerting.
+            if response.rawResult == 6 {
+                isVideoStopping = false
+                cancelMediaCompletionFallback()
+                forceQueryDeviceStatus(reason: "video-stop-short-clip")
+                return
+            }
             if stopRejected, scheduleIncomingCallVideoStopRetry() { return }
             switch response.result {
             case .accepted:
