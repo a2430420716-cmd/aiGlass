@@ -76,9 +76,11 @@ struct FeedbackView: View {
             LazyVStack(alignment: .leading, spacing: 0) {
                 ForEach(Array(problemItems.enumerated()), id: \.element.id) { index, item in
                     VStack(alignment: .leading, spacing: 10) {
-                        Text(item.title)
-                            .font(AppTheme.notoSansSC(size: 15, weight: .regular))
-                            .foregroundStyle(AppTheme.primaryText)
+                        if let title = faqItemTitle(item) {
+                            Text(title)
+                                .font(AppTheme.notoSansSC(size: 15, weight: .regular))
+                                .foregroundStyle(AppTheme.primaryText)
+                        }
                         FAQHTMLContentView(html: item.content)
                     }
 
@@ -90,6 +92,15 @@ struct FeedbackView: View {
                 }
             }
         }
+    }
+
+    private func faqItemTitle(_ item: ProblemItem) -> String? {
+        let title = item.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalized = title.lowercased()
+        if title.isEmpty || normalized == "常见问题" || normalized == "faq" || normalized == "faqs" {
+            return nil
+        }
+        return title
     }
 
     private func loadProblemList() async {

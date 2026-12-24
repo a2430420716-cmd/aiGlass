@@ -88,8 +88,7 @@ struct VoiceCommandsView: View {
                 title: L10n.t("通话指令", "Call command"),
                 phrases: [
                     L10n.t("接听电话", "Answer the phone"),
-                    L10n.t("拒接电话", "Reject the call"),
-                    L10n.t("挂断电话", "Hang up")
+                    L10n.t("拒接电话", "Reject the call")
                 ],
                 labelWidth: labelWidth
             )

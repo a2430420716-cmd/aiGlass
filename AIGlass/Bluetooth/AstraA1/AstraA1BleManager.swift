@@ -873,7 +873,9 @@ final class AstraA1BleManager: NSObject, ObservableObject {
         }
         let minimum = firmwareUpgradeMinimumBatteryPercent
         guard FirmwareUpgradeBatteryPolicy.allowsUpgrade(percent: percent, minimumPercent: minimum) else {
-            return L10n.t("眼镜电量不足（当前\(percent)%），请充电至 \(minimum)% 或以上再升级。", "Glasses battery is too low (\(percent)%). Charge to at least \(minimum)% before updating.")
+            return minimum == FirmwareUpgradeBatteryPolicy.gen1MinimumPercent
+                ? L10n.t("眼镜电量低于80%，请充电后再升级", "Glasses battery is below 80%. Please charge before updating.")
+                : L10n.t("眼镜电量低于50%，请充电后再升级", "Glasses battery is below 50%. Please charge before updating.")
         }
         return nil
     }
@@ -2436,9 +2438,10 @@ final class AstraA1BleManager: NSObject, ObservableObject {
         cancelAboutDeviceInfoQuery()
         // 不先清空版本：查失败时仍可显示上次成功值（安卓 DeviceInfo 也是字段级覆盖）。
         isQueryingAboutDeviceInfo = true
-        aboutDeviceInfoPendingTypes = [
-            .name, .model, .sn, .storage, .version2800, .version6350
-        ]
+        aboutDeviceInfoPendingTypes = [.name, .model, .sn, .storage, .version2800, .version6350]
+        if deviceGeneration == .gen2 {
+            aboutDeviceInfoPendingTypes.append(.bleAddress)
+        }
         print("\(logTag) queryAboutDeviceInfo start serial count=\(aboutDeviceInfoPendingTypes.count)")
         sendNextAboutDeviceInfoQuery()
     }
@@ -2505,6 +2508,7 @@ final class AstraA1BleManager: NSObject, ObservableObject {
         case .name: raw = deviceName
         case .model: raw = deviceModel
         case .battery: raw = deviceBattery
+        case .bleAddress: raw = deviceHardwareAddress
         }
         let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return trimmed.isEmpty ? nil : trimmed
@@ -4015,7 +4019,9 @@ final class AstraA1BleManager: NSObject, ObservableObject {
             case .failed:
                 isVideoStopping = false
                 cancelMediaCompletionFallback()
-                mediaActionAlertMessage = L10n.t("设备未接受停止录像，请稍后重试", "The device did not accept stopping recording. Try again shortly.") + " (\(response.rawResult))"
+                if response.rawResult != 6 {
+                    mediaActionAlertMessage = L10n.t("设备未接受停止录像，请稍后重试", "The device did not accept stopping recording. Try again shortly.") + " (\(response.rawResult))"
+                }
             }
 
         case .startFirmwareUpgrade:
@@ -7607,7 +7613,7 @@ final class AstraA1BleManager: NSObject, ObservableObject {
         let interval = firstGeneration ? 0.35 : Self.gen2GetDevInfoSendIntervalSeconds
         let types: [AstraA1BleProtocol.DevInfoType] = firstGeneration
             ? [.sn, .name, .model, .storage, .version2800, .version6350, .battery]
-            : [.battery, .name, .model, .sn, .version2800, .version6350]
+            : [.battery, .name, .model, .sn, .version2800, .version6350, .bleAddress]
         for (index, type) in types.enumerated() {
             let delay = Double(index) * interval
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
@@ -8176,6 +8182,13 @@ final class AstraA1BleManager: NSObject, ObservableObject {
                 isBatteryLevelKnown = true
             }
             print("\(logTag) battery percent=\(battery.percent.map(String.init) ?? "nil") charging=\(deviceIsCharging) raw=\(result.value)")
+        case "ble00":
+            if let address = AstraA1BleProtocol.formatBLEAddress(result.rawValue) {
+                deviceHardwareAddress = address
+                print("\(logTag) gen2 BLE address=\(address)")
+            } else {
+                print("\(logTag) gen2 BLE address unavailable rawBytes=\(result.rawValue.count)")
+            }
         default:
             break
         }

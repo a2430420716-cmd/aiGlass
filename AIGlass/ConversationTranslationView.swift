@@ -288,7 +288,7 @@ struct ConversationTranslationView: View {
         Button(action: action) {
             VStack(spacing: 12) {
                 if isActive {
-                    TranslationRecordingAnimation(size: 48, tintRotation: activeTintRotation)
+                    TranslationRecordingAnimation(size: 64, tintRotation: activeTintRotation)
                 } else {
                     Image(idleImage)
                         .resizable()
@@ -299,8 +299,10 @@ struct ConversationTranslationView: View {
                 Text(title)
                     .font(AppTheme.notoSansSC(size: 17, weight: .regular))
                     .foregroundStyle(AppTheme.primaryText)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.85)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(minHeight: 40, alignment: .top)
             }
             .frame(maxWidth: .infinity)
         }

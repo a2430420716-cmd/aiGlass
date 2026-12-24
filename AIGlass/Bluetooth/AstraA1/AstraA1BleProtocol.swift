@@ -846,6 +846,7 @@ enum AstraA1BleProtocol {
         case version2800 = 0x05
         case version6350 = 0x06
         case battery = 0x07
+        case bleAddress = 0x08
     }
 
     static func devInfoKey(for type: DevInfoType) -> String {
@@ -857,7 +858,17 @@ enum AstraA1BleProtocol {
         case .version2800: return "ver28"
         case .version6350: return "ver63"
         case .battery: return "batt0"
+        case .bleAddress: return "ble00"
         }
+    }
+
+    /// The second-generation firmware returns the BLE address as six raw bytes
+    /// in LSB-first order. Display it in the conventional MSB-first format.
+    static func formatBLEAddress(_ rawValue: Data) -> String? {
+        guard rawValue.count == 6 else { return nil }
+        return rawValue.reversed()
+            .map { String(format: "%02X", $0) }
+            .joined(separator: ":")
     }
 
     static func parseCommandHeader(from data: Data) -> String? {

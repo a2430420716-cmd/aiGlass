@@ -153,12 +153,16 @@ struct DeviceAboutView: View {
         ) ?? placeholder
     }
 
-    /// 一代眼镜通过 0x21 回传真实 BLE MAC，与 Android 关于设备页使用同一来源。
-    /// 二代未提供可读 MAC 时，回退到 iOS CoreBluetooth 外设标识。
+    /// 一代眼镜通过 0x21 回传真实 BLE MAC，二代通过 getdevinfo type 8
+    /// 回传真实 BLE MAC。iOS CoreBluetooth UUID 不能作为眼镜 MAC 展示。
     private var displayMACAddress: String {
-        (isAboutDeviceAvailable ? nonEmpty(ble.deviceHardwareAddress) : nil)
-            ?? (isAboutDeviceAvailable ? nonEmpty(ble.deviceBluetoothIdentifier) : nil)
-            ?? nonEmpty(boundDevice?.serialNumber) ?? placeholder
+        if isAboutDeviceAvailable, let address = nonEmpty(ble.deviceHardwareAddress) {
+            return address
+        }
+        if ble.deviceGeneration == .gen2 {
+            return placeholder
+        }
+        return nonEmpty(boundDevice?.serialNumber) ?? placeholder
     }
 
     /// 协议未提供系统名称字段；MOCO 眼镜固件系统名为 MOS。

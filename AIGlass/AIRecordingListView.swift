@@ -562,7 +562,7 @@ struct AIRecordingListView: View {
                 Button {
                     openEditDialog(for: item)
                 } label: {
-                    Image("android_index_edit")
+                    Image("recording_edit")
                         .resizable()
                         .scaledToFit()
                         .frame(width: 22, height: 22)
@@ -575,8 +575,10 @@ struct AIRecordingListView: View {
                 Button {
                     openDeleteDialog(for: item)
                 } label: {
-                    Image(systemName: "trash")
-                        .font(.system(size: 20, weight: .regular))
+                    Image("recording_delete")
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 22, height: 22)
                         .frame(width: 40, height: 40, alignment: .leading)
                         .contentShape(Rectangle())
                 }
@@ -588,13 +590,11 @@ struct AIRecordingListView: View {
                 Button {
                     showToast(L10n.t("AI功能暂未开放", "AI is not available yet"))
                 } label: {
-                    HStack(alignment: .top, spacing: 1) {
-                        Text("AI")
-                            .font(.system(size: 18, weight: .semibold))
-                        Image(systemName: "sparkle")
-                            .font(.system(size: 8, weight: .semibold))
-                    }
-                    .frame(width: 44, height: 40, alignment: .trailing)
+                    Image("recording_ai")
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 22, height: 22)
+                        .frame(width: 44, height: 40, alignment: .trailing)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)

@@ -353,7 +353,7 @@ struct GlassesSettingsView: View {
             Button(L10n.t("取消", "Cancel"), role: .cancel) {}
         }
         .confirmationDialog(
-            L10n.t("短视频时间长度", "Video clip duration"),
+            L10n.t("视频片段时长", "Video clip duration"),
             isPresented: $showRecordDurationOptions,
             titleVisibility: .visible
         ) {
@@ -568,7 +568,7 @@ struct GlassesSettingsView: View {
                 SettingsDivider()
                 if showsCapability(\.recordDuration) {
                     SettingsNavigationRow(
-                        title: L10n.t("短视频时间长度", "Video clip duration"),
+                        title: L10n.t("视频片段时长", "Video clip duration"),
                         value: pairingCoordinator.astraA1BleManager.isRecordDurationSettingPending
                             ? L10n.t("设置中…", "Setting…") : recordDurationTitle(recordDurationSeconds),
                         subtitle: L10n.t(

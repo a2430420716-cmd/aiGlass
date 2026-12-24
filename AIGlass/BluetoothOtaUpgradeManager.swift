@@ -1101,9 +1101,8 @@ final class BluetoothOtaUpgradeManager: ObservableObject {
                     state = .failed(L10n.t("未能读取眼镜电量，请重新连接后再升级", "Could not read glasses battery. Reconnect before updating."))
                 case .deviceNotReady:
                     state = .failed(L10n.t("设备尚未就绪，请稍后再试", "Device not ready. Please try again later"))
-                case .batteryLow(let percent):
-                    let minimum = FirmwareUpgradeBatteryPolicy.gen1MinimumPercent
-                    state = .failed(L10n.t("眼镜电量不足（当前\(percent)%），请充电至 \(minimum)% 或以上再升级。", "Glasses battery is too low (\(percent)%). Charge to at least \(minimum)% before updating."))
+                case .batteryLow(_):
+                    state = .failed(L10n.t("眼镜电量低于80%，请充电后再升级", "Glasses battery is below 80%. Please charge before updating."))
                 default:
                     state = .failed(error.localizedDescription)
                 }
